@@ -1,0 +1,38 @@
+# xc1de hook sites for sdk (retail 3.0.1). Shipped with the repository.
+#
+# These two are not diagnostics: the thread manager and VAMM initialisers read state that the console's boot
+# loader would have set up. The launcher's XC1DE_301_BOOTPARAM=1 and XC1DE_301_VAMM=1 do the same job at run time,
+# so a build without these hooks still boots - but with the hooks the values come from the game, not from us.
+
+entryhook 7500170030   # nn::os::detail::ThreadManagerImplByHorizon ctor: reads the boot parameter block's thread handle
+entryhook 750016dcc0   # nn::os::detail::VammManager::AllocateAddressRegion: initialize the manager before the first use
+
+# XC1 DE bring-up: nn::fs path and mount functions, traced by xc1de_boot.cpp (XC1DE_FS_TRACE=1).
+entryhook 75000ca1c0   # nn::fs::GetEntryType
+entryhook 75000ca680   # nn::fs::OpenFile
+entryhook 75000ca8c0   # nn::fs::OpenFile
+entryhook 75000ca9a0   # nn::fs::OpenDirectory
+entryhook 7500104cb0   # nn::fs::MountRom
+entryhook 7500104e70   # nn::fs::MountRom
+entryhook 7500105030   # nn::fs::MountRom
+entryhook 75001051a0   # nn::fs::MountRom
+entryhook 75000d9590   # nn::fs::MountContent
+entryhook 75000d9800   # nn::fs::MountContent
+entryhook 75000d9880   # nn::fs::MountContent
+entryhook 75000d9900   # nn::fs::MountContent
+entryhook 75000d9400   # nn::fs::MountCode
+entryhook 7500106750   # nn::fs::MountSaveData
+entryhook 7500106890   # nn::fs::MountSaveData
+entryhook 7500106ea0   # nn::fs::MountCacheStorage
+entryhook 7500106fd0   # nn::fs::MountCacheStorage
+entryhook 7500107100   # nn::fs::MountCacheStorage
+entryhook 7500106d70   # nn::fs::MountTemporaryStorage
+entryhook 75000d7e30   # nn::fs::MountApplicationPackage
+entryhook 75000ffc60   # nn::fs::MountHost
+entryhook 7500100280   # nn::fs::MountHost
+
+# Notes
+#  - Every line is an address the lifter turns into a hook; no game bytes are here.
+#  - ASCII only: the lifter reads this file with the locale encoding, and a non-ASCII byte breaks the lift.
+#  - Add your own with "entryhook <address>" (called on entry) or "midhook <address>" (called mid-function).
+#    Use tools\analysis\symat.py to name an address, and xc1de_boot.cpp's hook_add_entry to act on it.

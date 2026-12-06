@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Puts the XC1 DE build toolchain on PATH for this PowerShell session. The build scripts dot-source it when
+# $env:XC1DE_ENV points here:   $env:XC1DE_ENV = "$PWD\tools\setup\xc1de-env.ps1"
+$repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$dirs = @(
+    'C:\Program Files\LLVM\bin',
+    'C:\Program Files\CMake\bin',
+    (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages\Ninja-build.Ninja_Microsoft.Winget.Source_8wekyb3d8bbwe'),
+    'C:\VulkanSDK\1.4.363.0\Bin',
+    'C:\Program Files\dotnet',
+    'C:\Program Files (x86)\Microsoft Visual Studio\Installer'   # vswhere, which vcvars64.bat calls
+)
+foreach ($d in $dirs) { if ((Test-Path $d) -and ($env:Path -notlike "*$d*")) { $env:Path = "$d;$env:Path" } }
+
+# MSVC + Windows SDK environment (INCLUDE, LIB, ...) that clang-cl links against.
+$vcvars = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat'
+if ((Test-Path $vcvars) -and -not $env:VCToolsInstallDir) {
+    cmd /c "`"$vcvars`" >nul && set" | ForEach-Object {
+        if ($_ -match '^([^=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2], 'Process') }
+    }
+}
+$venvPy = Join-Path $repo 'tools\.venv\Scripts\python.exe'
+if (Test-Path $venvPy) { $env:XC1DE_PYTHON = $venvPy }
+
+# Zig (the release link compiles the lift with it), FFmpeg (movie decoders, avcodec-63 = FFmpeg 9.0) and a silent build
+# without libvorbis until vcpkg's libvorbis is installed.
+$zig = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages') -Filter 'zig.zig_*' -ErrorAction SilentlyContinue |
+    ForEach-Object { Get-ChildItem $_.FullName -Filter 'zig.exe' -Recurse -ErrorAction SilentlyContinue } | Select-Object -First 1
+if ($zig) { $env:XC1DE_ZIG = $zig.FullName }
+$ffRoot = if ($env:XC1DE_FFMPEG_ROOT) { $env:XC1DE_FFMPEG_ROOT } else { Join-Path (Split-Path -Parent $repo) 'ffmpeg' }
+$ff = Get-ChildItem $ffRoot -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($ff) { $env:NXRT_FFMPEG_DIR = $ff.FullName }
+# (vcvars sets VCPKG_ROOT to Visual Studio's own vcpkg, which has no libraries installed: look for the library itself.)
+$hasVorbis = foreach ($v in @($env:VCPKG_ROOT, 'C:\vcpkg')) { if ($v -and (Test-Path (Join-Path $v 'installed\x64-windows-static\lib\vorbis.lib'))) { $true } }
+if (-not $hasVorbis) { $env:NXRT_ALLOW_NO_VORBIS = '1' }
+

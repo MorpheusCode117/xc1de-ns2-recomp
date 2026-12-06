@@ -1,0 +1,53 @@
+# XC1DE NS2 recomp - keep only what is needed to rebuild this project
+
+# ---- Build products (rebuildable) ----
+/build/
+xc1de/build/
+xc1de/build-*.log
+third_party/fefw-recomp/build/
+*.obj
+*.lib
+*.exe
+*.pdb
+*.ilk
+
+# ---- Game data: never committed ----
+xc1de/game/
+**/romfs/
+*.nup
+*.nsp
+*.xci
+*.ard
+*.arh
+prod.keys
+
+# ---- Local work area: logs, saves, dumps, scratch files ----
+work/
+
+# ---- Third-party trees that are large or carry their own .git ----
+third_party/deps/
+third_party/nxrecomp/
+third_party/fefw-recomp/refs/
+third_party/xc1de-recomp-src/
+third_party/xc1de-recomp-ref/
+
+# ---- Internal notes (process logs, hand-over notes): kept locally, not published ----
+docs/internal/
+
+# ---- Runtime-generated Vulkan caches (machine specific) ----
+pipeline_cache.bin
+pipeline_keys.bin
+shader_order.txt
+
+# ---- Local Python environment used by the setup tooling ----
+tools/.venv/
+
+# ---- Release packages ----
+/dist/
+
+# ---- Misc ----
+*.bak
+*.bak-*
+*.orig
+__pycache__/
+*.pyc

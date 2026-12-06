@@ -1,0 +1,13 @@
+# Store everything with LF in the repository, so Windows autocrlf does not turn files into whole-file changes.
+* text=auto eol=lf
+
+# Batch files: cmd.exe wants CRLF, and these must stay pure ASCII (project rule).
+*.cmd   text eol=crlf
+
+# Binary: never convert line endings or encoding.
+*.spv   binary
+*.bin   binary
+*.png   binary
+*.pfm   binary
+*.dll   binary
+*.exe   binary
