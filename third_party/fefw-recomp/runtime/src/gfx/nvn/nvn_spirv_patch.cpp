@@ -3,6 +3,7 @@
 #include "nvn_spirv_patch.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
 #include <map>
 #include <set>
@@ -180,6 +181,7 @@ bool spirv_add_xfb(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, 
     std::map<uint32_t, uint32_t> output_ptr_type;                     // output variable id -> pointer type id
     std::map<std::pair<uint32_t, uint32_t>, uint32_t> vecs, ptrs;     // (component, count) / (storage, pointee) -> id
     std::map<uint32_t, uint32_t> constants;                           // OpConstant id -> low word
+    std::map<uint32_t, size_t> def_at;                                // vector / pointer type id -> where its instruction starts
     std::map<uint32_t, uint32_t> max_component;                       // variable -> highest constant component index stored (+1)
     std::map<uint32_t, bool> whole;                                   // variable used as a whole (store, load, copy)
     for (const Inst& n : insts) {
@@ -189,8 +191,8 @@ bool spirv_add_xfb(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, 
         if (n.op == OpEntryPoint && !entry_id) entry_id = w[2];
         if (n.op == OpEntryPoint || n.op == OpExecutionMode) after_entry = n.at + n.len;
         if (n.op == OpTypeFloat && n.len >= 3 && w[2] == 32) f32 = w[1];
-        else if (n.op == OpTypeVector && n.len == 4) vecs[{w[2], w[3]}] = w[1];
-        else if (n.op == OpTypePointer && n.len == 4) ptrs[{w[2], w[3]}] = w[1];
+        else if (n.op == OpTypeVector && n.len == 4) { vecs[{w[2], w[3]}] = w[1]; def_at[w[1]] = n.at; }
+        else if (n.op == OpTypePointer && n.len == 4) { ptrs[{w[2], w[3]}] = w[1]; def_at[w[1]] = n.at; }
         else if (n.op == OpConstant && n.len >= 4) constants[w[2]] = w[3];
         else if (n.op == OpDecorate && n.len >= 4 && w[2] == DecorationLocation) location[w[1]] = w[3];
         else if (n.op == OpVariable && n.len >= 4 && w[3] == StorageOutput) output_ptr_type[w[2]] = w[1];
@@ -217,6 +219,7 @@ bool spirv_add_xfb(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, 
         if (location.count(kv.first)) by_location[location[kv.first]] = kv.first;
     if (by_location.empty()) return false;
     std::vector<uint32_t> decos, decls;
+    std::vector<uint32_t> reused;               // existing vector / pointer types a captured output now needs
     std::map<uint32_t, uint32_t> new_ptr;       // variable id -> replacement pointer type
     uint32_t offset = 0;
     std::vector<SpvXfbOutput> lay;
@@ -231,6 +234,7 @@ bool spirv_add_xfb(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, 
             auto vit = vecs.find(vk);
             if (vit != vecs.end()) {
                 vid = vit->second;
+                reused.push_back(vid);
             } else {
                 vid = bound++;
                 decls.insert(decls.end(), {(4u << 16) | OpTypeVector, vid, f32, ncomp});
@@ -241,6 +245,7 @@ bool spirv_add_xfb(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, 
             auto pit = ptrs.find(pk);
             if (pit != ptrs.end()) {
                 pid = pit->second;
+                reused.push_back(pid);
             } else {
                 pid = bound++;
                 decls.insert(decls.end(), {(4u << 16) | OpTypePointer, pid, StorageOutput, vid});
@@ -251,6 +256,34 @@ bool spirv_add_xfb(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, 
         decorate.push_back({var, offset});
         lay.push_back({kv.first, ncomp, offset});
         offset += 4 * ncomp;
+    }
+    // Where the new types go: in front of the first narrowed output variable (or the first function). A type the shader already has
+    // may be defined after that point (types come in order of first use: the vec3 of a later instruction), and a use before the
+    // definition is invalid SPIR-V that the NVIDIA driver does not reject but crashes on. Those are moved up to the new types.
+    size_t ins_at = SIZE_MAX;
+    for (const Inst& n : insts)
+        if ((n.op == OpVariable && n.len >= 4 && in[n.at + 3] == StorageOutput && new_ptr.count(in[n.at + 2])) || n.op == OpFunction) {
+            ins_at = n.at;
+            break;
+        }
+    std::set<size_t> moved_at;
+    {
+        std::vector<uint32_t> moved_vec, moved_ptr;
+        std::set<uint32_t> seen;
+        for (uint32_t id : reused) {
+            const auto d = def_at.find(id);
+            if (d == def_at.end() || d->second < ins_at || !seen.insert(id).second) continue;
+            const Inst* inst = nullptr;
+            for (const Inst& n : insts)
+                if (n.at == d->second) { inst = &n; break; }
+            if (!inst) continue;
+            moved_at.insert(inst->at);
+            auto& dst = inst->op == OpTypeVector ? moved_vec : moved_ptr;
+            dst.insert(dst.end(), in.begin() + static_cast<std::ptrdiff_t>(inst->at), in.begin() + static_cast<std::ptrdiff_t>(inst->at + inst->len));
+        }
+        // vectors first (a pointer type needs its pointee), then what is new
+        decls.insert(decls.begin(), moved_ptr.begin(), moved_ptr.end());
+        decls.insert(decls.begin(), moved_vec.begin(), moved_vec.end());
     }
     for (const auto& d : decorate) {
         decos.insert(decos.end(), {(4u << 16) | OpDecorate, d.first, DecXfbBuffer, 0u});
@@ -264,6 +297,7 @@ bool spirv_add_xfb(const std::vector<uint32_t>& in, std::vector<uint32_t>& out, 
     bool decls_done = false;
     for (const Inst& n : insts) {
         if (n.at == first_type) res.insert(res.end(), decos.begin(), decos.end());
+        if (moved_at.count(n.at)) continue;      // now defined with the new types
         // the new vector and pointer types go in front of the first variable that uses one (every type precedes its users)
         if (!decls_done && ((n.op == OpVariable && n.len >= 4 && in[n.at + 3] == StorageOutput && new_ptr.count(in[n.at + 2])) || n.op == OpFunction)) {
             res.insert(res.end(), decls.begin(), decls.end());

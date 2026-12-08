@@ -53,6 +53,7 @@ struct ProgLayout {
     bool has_sampler = false;                   // some binding is a combined image sampler (feedback_prepare can skip the others)
     bool has_sampler_3d = false;                // some binding is a 3D combined image sampler (vol3d_prepare skips all others in O(1))
     bool has_storage_writes = false;            // some binding is a storage buffer or storage image
+    bool uses_support_buffer = false;           // some binding uses NvnSource::SupportBuffer
     bool has_set[5] = {};
     VkShaderStageFlags push_stages = 0;         // push constant range [0, push_bytes) of generated stages (ShaderInfo::push_bytes); 0 = none
     uint32_t push_bytes = 0;
@@ -169,6 +170,12 @@ struct PrewarmStats {
 };
 PrewarmStats prewarm_stats();
 VkPipeline compute_pipeline(const ShaderInfo* cs, const ProgLayout& layout);
+// Compute prewarm. A compute pipeline used to be compiled at its first dispatch, on the render thread, and on NVIDIA the driver's compiler needs
+// from seconds to a minute for the game's big compute shaders (measured: 42 s for one 4.5 MB shader on a cold driver cache; ticket 6 froze for
+// 60 s). The compute shaders of the shader cache are built once at start on one background thread against the on-disk VkPipelineCache and the
+// pipelines thrown away, so the render thread's own compile finds the cache warm. [nvn] compute_prewarm = false turns it off.
+void compute_prewarm_start();
+void compute_prewarm_stop();
 VkShaderModule shader_module(const ShaderInfo* s);
 // [nvn] spv_hot (ShaderCache::hot_poll): the shader's SPIR-V words were replaced in place. Drops the modules made from the old words and every
 // pipeline that used it, so the next draw builds them from the new ones; the program layouts stay (the interface did not change). Waits for the
@@ -266,6 +273,21 @@ inline std::atomic<int>& compiles_in_flight() {
     static std::atomic<int> n{0};
     return n;
 }
+// Names the shader(s) a thread is compiling, for the freeze report ("compiling now: ..."): a render thread that sits for a minute inside the
+// driver's compiler (measured: ticket 6, 60 s in a compute pipeline) otherwise dumps without saying which shader. One snprintf and one
+// atomic store per compile; the report reads the slots without a lock (a torn line is harmless).
+class CompileLabel {
+public:
+    CompileLabel(const char* kind, const ShaderInfo* a, const ShaderInfo* b = nullptr, const ShaderInfo* c = nullptr);
+    ~CompileLabel();
+    CompileLabel(const CompileLabel&) = delete;
+    CompileLabel& operator=(const CompileLabel&) = delete;
+private:
+    char prev_[96];
+    int64_t prev_start_;
+};
+std::string compiling_now_report();   // "" when nothing is being compiled
+
 void configure_guest_subgroup(VkPipelineShaderStageCreateInfo& stage,
                               VkPipelineShaderStageRequiredSubgroupSizeCreateInfo& size);
 

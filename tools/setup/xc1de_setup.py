@@ -56,6 +56,7 @@ class Runner:
         self.status = {"state": "idle", "step": "", "note": "", "started_at": now(), "steps": []}
         self.live = {"detail": "", "percent": None}
         self.last_write = 0.0
+        self._status_warned = False   # the one "cannot write status.json" line (XC2 #202); see write_status
         # Steps finished and steps in the page's list: the launcher paints its bar from "@progress" lines, and without
         # them it had nothing to paint (an empty bar that never moved, measured 2026-11-18).
         self.done_steps = 0
@@ -75,10 +76,31 @@ class Runner:
     def write_status(self, **kw):
         self.status.update(kw)
         self.status["updated_at"] = now()
-        if not self.dry:
-            tmp = self.status_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.status, indent=1), encoding="utf-8")
-            os.replace(tmp, self.status_path)
+        if self.dry:
+            return
+        text = json.dumps(self.status, indent=1)
+        tmp = self.status_path.with_suffix(".tmp")
+        last = None
+        for attempt in range(3):
+            try:
+                tmp.write_text(text, encoding="utf-8")
+                os.replace(tmp, self.status_path)
+                self._status_warned = False
+                return
+            except OSError as exc:
+                last = exc
+                if attempt < 2:
+                    time.sleep(0.15 * (attempt + 1))
+        # status.json is the launcher's progress bar and nothing else reads it: a file that is locked (the launcher polling
+        # it, an antivirus scan) or marked read-only must not fail a build that would otherwise finish (XC2 #202: it arrived
+        # as "Setting up... failed (exit code: 1)" with nothing else wrong, os.replace raising WinError 5).
+        if not self._status_warned:
+            self._status_warned = True
+            try:
+                self.log("  status: cannot update %s (%s); the build continues without the progress bar"
+                         % (self.status_path, last))
+            except OSError:
+                pass
 
     def announce(self):
         """One "@progress setup <done> <total>" line: the launcher's bar, and nothing else reads it."""
@@ -1850,7 +1872,7 @@ def step_link_package(r, repo, install, zig, rtlib, jobs):
     rsp = obj / "objects.rsp"
     if not r.dry:
         obj.mkdir(parents=True, exist_ok=True)
-        rsp.write_text("".join('"%s"\n' % o for o in objs), encoding="ascii")
+        rsp.write_text("".join('"%s"\n' % o for o in objs), encoding="utf-8")   # not ascii: a non-ASCII install path (CJK, a long dash) raised UnicodeEncodeError (XC2 #154)
     # Skip generating xc1de_boot.pdb (469 MB) since sweep_leftovers deletes it right after link.
     argv = ([str(zig), "c++", "-target", "x86_64-windows-gnu", "-O1", "-w", "-fno-exceptions", "-fno-rtti",
              "-Wl,--strip-debug", "-DXC1DE_MODULES_7", "@" + str(rsp), str(stub),
@@ -2218,7 +2240,17 @@ def step_shaders_package(r, repo, install, py, jobs):
         # shader came out" as a hard failure - measured 2026-11-18. The scan half is done; only the prefill is missing.
         r.log("  the archive scan is already there; only the headless prefill is missing")
     programs = spirv.parent / "programs.bin"
-    note = prefill_package(r, repo, install, py, harness, spirv, jobs=jobs)
+    cached = len(list(spirv.glob("*.spv")))
+    skip_prefill, complete_at = prefill_gate(cached, manifest)
+    if skip_prefill:
+        # Nothing is missing, so a run here would spend its cap naming no block and be killed (XC2 #205).
+        note = ""
+        r.log("  prefill: %d shader(s) in the cache, at or above the %d this install was complete at; nothing to collect"
+              % (cached, complete_at))
+        if not r.dry:
+            prefilled.write_text("%d in the cache: nothing was missing\n" % cached, encoding="utf-8")
+    else:
+        note = prefill_package(r, repo, install, py, harness, spirv, jobs=jobs)
     r.log("  %d shader(s) in the cache" % len(list(spirv.glob("*.spv"))))
     if not prefilled.is_file():
         note = note or "the headless prefill named no block; the cache has the archive's share only"
@@ -2229,6 +2261,7 @@ def step_shaders_package(r, repo, install, py, jobs):
         return r.end_step("shaders", started, False, note)
     manifest["shaders"] = want_shaders
     manifest["prefill"] = want_prefill
+    manifest["shader_count"] = len(list(spirv.glob("*.spv")))   # what "complete" means on this install (XC2 #205)
     save_install_manifest(install, manifest, dry=r.dry)
     if not r.dry and sig is not None:
         prefill_stamp.parent.mkdir(parents=True, exist_ok=True)
@@ -2339,6 +2372,27 @@ def prefill_failure(log_path):
             reason = "the run stopped %.1f s in, before the renderer drew anything" % stopped
     short, hint = next(((s, h) for markers, s, h in VULKAN_HINTS if any(m in text for m in markers)), ("", ""))
     return reason, short, hint
+
+
+def complete_shader_count(manifest):
+    """The cache size this install was last seen complete at, or 0 when it never was (then the prefill always runs)."""
+    try:
+        seen = int(manifest.get("shader_count") or 0)
+    except (TypeError, ValueError):
+        seen = 0
+    return seen if seen > 0 else 0
+
+
+def prefill_gate(cached, manifest):
+    """(skip, complete_at) for the headless prefill.
+
+    The pass exists to collect the few blocks no file contains. On a cache that already holds them it starts, prepares
+    every program, then names nothing for the rest of its cap and is killed, and the step reported that as a failure for a
+    cache that was complete (XC2 #205). Unlike XC2 there is no documented size to fall back on: only the size this install's
+    own successful run recorded counts, so a first install, or one that shrank, still runs the pass.
+    """
+    complete_at = complete_shader_count(manifest)
+    return (complete_at > 0 and cached >= complete_at), complete_at
 
 
 def prefill_stderr_reason(path):

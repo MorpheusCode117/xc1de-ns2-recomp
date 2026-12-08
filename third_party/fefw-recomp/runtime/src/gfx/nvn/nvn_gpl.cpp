@@ -214,6 +214,8 @@ VkPipeline create_part(VkGraphicsPipelineCreateInfo& gi, const char* what) {
     const VkPipelineCache cache = g_discard.load(std::memory_order_relaxed)
                                       ? (prepare_to_disk ? pipeline_cache_handle() : VK_NULL_HANDLE)
                                       : pipeline_library_cache_handle();
+    // Names the shaders of the draw being linked for the freeze report; the prepare workers have no draw, so only the part's name shows.
+    CompileLabel label(what, t_link_key ? t_link_key->stage[0] : nullptr, t_link_key ? t_link_key->stage[1] : nullptr, t_link_key ? t_link_key->stage[2] : nullptr);
     const VkResult r = create_graphics_pipeline_tracked(vkdev(), cache, &gi, &p);
     if (r != VK_SUCCESS) {
         NXLOG_E(kTag, "pipeline part (%s) failed (%d)", what, static_cast<int>(r));

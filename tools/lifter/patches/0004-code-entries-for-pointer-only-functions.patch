@@ -1,0 +1,32 @@
+diff --git a/recomp/nxrecomp/config.py b/recomp/nxrecomp/config.py
+--- a/recomp/nxrecomp/config.py
++++ b/recomp/nxrecomp/config.py
+@@ -34,6 +34,10 @@
+     # extra function entries the discovery cannot see (offsets are module-relative), per module name
+     extra_entries = {}
+ 
++    # code addresses that are called through a pointer and that no direct call, FDE or symbol shows (module-relative, per
++    # module name). Unlike extra_entries (one instruction), each one becomes a function that runs to the next function start.
++    code_entries = {}
++
+     # instruction patches: file of `<address> <original word> <new word>` lines (see program.load_patches), or None
+     patches = None
+ 
+diff --git a/recomp/nxrecomp/program.py b/recomp/nxrecomp/program.py
+--- a/recomp/nxrecomp/program.py
++++ b/recomp/nxrecomp/program.py
+@@ -364,7 +364,14 @@
+             a = self.base + off
+             if a not in self.ends:
+                 self.ends[a] = self.base + off + 4
++        code = [self.base + off for off in getattr(self.cfg, 'code_entries', {}).get(self.img.name, ())]
++        pending = [a for a in code if a not in self.ends]
++        for a in pending:
++            self.ends[a] = a + 4
+         self.starts = sorted(self.ends)
++        for a in pending:                           # a code entry runs to the next function start
++            i = bisect.bisect_right(self.starts, a)
++            self.ends[a] = self.starts[i] if i < len(self.starts) else self.text_hi
+         # an extra entry splits the function it falls into: keep that function's end as is
+         return self.starts
+ 

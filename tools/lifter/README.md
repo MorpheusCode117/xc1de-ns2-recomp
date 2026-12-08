@@ -13,6 +13,8 @@ pwsh -File tools/lifter/apply-patches.ps1 -Check   # report only; exit 1 if some
 |---|---|
 | `0001-ns2-instructions.patch` | the Switch 2 program uses instruction families the Switch 1 build does not: ARMv8.3 pointer authentication and MTE (as no-ops, pointers stay plain pointers), ARMv8.1 `LDAPR` acquire loads, and half-precision SIMD lanes. Also wraps two CFI values to the widths of `NxCfiRow`, which the parser hands over out of range. |
 | `0002-xc1dens2-game-profile.patch` | the game profile the lifter needs for this title. The profile the build actually reads is `xc1de/recomp/xc1de/config.py` (program `0400FF500E34A001`, seven modules, load bases, build ids). |
+| `0003-a64-pointer-authentication-dp1src.patch` | the tier-1 decoder of the data-processing 1-source group ignored opcode2, so pointer authentication (`pacib x30, sp`, `autib`, `xpaci` ...) was lowered as REV16/CLZ and similar. The sdk `setjmp` then hit a guest trap. Opcode2 = 1 now keeps the register as it is (pointers stay plain pointers). |
+| `0004-code-entries-for-pointer-only-functions.patch` | new profile field `code_entries` (module-relative addresses): functions that are only reached through a code pointer and that no FDE, symbol or `bl` shows, each running to the next function start. The sdk image decoder's SIMD kernels need it. |
 
 ## What is NOT a patch
 

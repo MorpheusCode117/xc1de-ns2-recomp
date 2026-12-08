@@ -79,7 +79,7 @@ struct GfxFastSlot {
     VkPipeline pipe = VK_NULL_HANDLE;
     GraphicsKey key;
 };
-constexpr size_t kGfxFastSlots = 256;
+constexpr size_t kGfxFastSlots = 2048;
 GfxFastSlot g_gfx_fast[kGfxFastSlots];
 uint64_t g_gfx_fast_gen = 1;
 uint32_t g_gfx_fast_hits = 0;
@@ -431,6 +431,12 @@ static const std::pair<VkShaderModule, uint32_t>& xfb_variant(const ShaderInfo* 
                         vs->hash.c_str());
             }
         }
+        if (const char* dump = std::getenv("NXRT_NVN_DUMP_XFB")) {
+            if (FILE* f = std::fopen((std::string(dump) + "/xfb_" + vs->hash + ".spv").c_str(), "wb")) {
+                std::fwrite(patched.data(), 4, patched.size(), f);
+                std::fclose(f);
+            }
+        }
         m = create_module(patched, vs->hash.c_str());
         std::string desc;
         for (const SpvXfbOutput& o : lay) desc += " loc" + std::to_string(o.location) + "x" + std::to_string(o.components) + "@" + std::to_string(o.offset);
@@ -670,6 +676,7 @@ const ProgLayout* prog_layout(const ShaderInfo* const stages[6]) {
         for (size_t i = 0; i < s->refl.bindings.size(); ++i) {
             const DescriptorBinding& b = s->refl.bindings[i];
             if (!b.used || (b.set > 3 && b.set != kPoolSet)) continue;
+            pl.uses_support_buffer |= (b.nvn.source == NvnSource::SupportBuffer);
             const auto k = std::make_pair(b.set, b.binding);
             auto f = index.find(k);
             if (f == index.end()) {
@@ -1076,6 +1083,55 @@ void note_pipeline_created(double ms, const char* what, bool persisted) {
     NXLOG_D(kTag, "%s created in %.1f ms", what, ms);
 }
 
+namespace {
+struct CompileSlot {
+    std::atomic<int64_t> start_ns{0};   // steady-clock ns when the compile began; 0 = idle
+    char text[96] = {};
+};
+CompileSlot g_compile_slots[16];
+std::atomic<int> g_compile_next{0};
+thread_local int t_compile_slot = -1;
+int64_t compile_now_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+CompileSlot& my_compile_slot() {
+    if (t_compile_slot < 0) t_compile_slot = g_compile_next.fetch_add(1, std::memory_order_relaxed) & 15;
+    return g_compile_slots[t_compile_slot];
+}
+}  // namespace
+
+CompileLabel::CompileLabel(const char* kind, const ShaderInfo* a, const ShaderInfo* b, const ShaderInfo* c) {
+    CompileSlot& s = my_compile_slot();
+    prev_start_ = s.start_ns.load(std::memory_order_relaxed);
+    std::memcpy(prev_, s.text, sizeof prev_);
+    char buf[96];
+    std::snprintf(buf, sizeof buf, "%s %s%s%s%s%s", kind, a ? a->hash.c_str() : "-", b ? " " : "", b ? b->hash.c_str() : "", c ? " " : "", c ? c->hash.c_str() : "");
+    std::memcpy(s.text, buf, sizeof buf);
+    s.start_ns.store(compile_now_ns(), std::memory_order_release);
+}
+
+CompileLabel::~CompileLabel() {
+    CompileSlot& s = my_compile_slot();
+    std::memcpy(s.text, prev_, sizeof prev_);
+    s.start_ns.store(prev_start_, std::memory_order_release);
+}
+
+std::string compiling_now_report() {
+    std::string out;
+    const int64_t now = compile_now_ns();
+    for (CompileSlot& s : g_compile_slots) {
+        const int64_t st = s.start_ns.load(std::memory_order_acquire);
+        if (!st) continue;
+        char line[160];
+        char text[96];
+        std::memcpy(text, s.text, sizeof text);
+        text[sizeof text - 1] = 0;
+        std::snprintf(line, sizeof line, "%s%s (%.1f s)", out.empty() ? "" : "; ", text, static_cast<double>(now - st) / 1e9);
+        out += line;
+    }
+    return out;
+}
+
 VkResult create_graphics_pipeline_tracked(VkDevice dev, VkPipelineCache cache, const VkGraphicsPipelineCreateInfo* gi, VkPipeline* out) {
     compiles_in_flight().fetch_add(1, std::memory_order_relaxed);
     const uint64_t t0 = nxrt::hitch_ticks();
@@ -1232,6 +1288,7 @@ VkPipeline build_graphics_pipeline(const GraphicsKey& key, const ProgLayout& lay
         NXLOG_I(kTag, "logic-op pipeline: fs %s op %d blend0 %d mask0 %x fmt0 %u", key.stage[1] ? key.stage[1]->hash.c_str() : "-", static_cast<int>(cb.logicOp),
                 static_cast<int>(cba[0].blendEnable), cba[0].colorWriteMask, key.color_format[0]);
     VkPipeline pipe = VK_NULL_HANDLE;
+    CompileLabel label("graphics", key.stage[0], key.stage[1], key.stage[2]);
     const VkResult r = create_graphics_pipeline_tracked(vkdev(), g_cache, &gi, &pipe);
     const double ms_taken = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     if (r != VK_SUCCESS) {
@@ -1334,6 +1391,7 @@ VkPipeline compute_pipeline(const ShaderInfo* cs, const ProgLayout& layout) {
         VkPipelineShaderStageRequiredSubgroupSizeCreateInfo subgroup_size{};
         configure_guest_subgroup(ci.stage, subgroup_size);
         ci.layout = layout.layout;
+        CompileLabel label("compute", cs);
         const VkResult cr = create_compute_pipeline_tracked(vkdev(), g_cache, &ci, &pipe);
         if (cr != VK_SUCCESS) {
             NXLOG_E(kTag, "compute pipeline failed for %s", cs->hash.c_str());
@@ -1349,6 +1407,122 @@ VkPipeline compute_pipeline(const ShaderInfo* cs, const ProgLayout& layout) {
     g_compute[k] = pipe;                         // new key: the lookup above missed
     g_compute_keys.add(1);
     return pipe;
+}
+
+namespace {
+std::thread g_ck_thread;
+std::atomic<bool> g_ck_stop{false};
+std::atomic<bool> g_ck_abandoned{false};     // stop() gave up waiting: the thread must touch nothing when its compile returns
+std::atomic<bool> g_ck_done{true};            // the thread has left its loop (a compile cannot be interrupted: one takes up to a minute)
+
+// The compute shaders of the shader cache big enough to matter: the whole game has about thirty, twenty of them 5 MB of SPIR-V. Found by size, then by
+// the execution model of the first OpEntryPoint (GLCompute = 5), which sits in the first words of the file.
+std::vector<std::string> big_compute_shaders(const std::string& dir) {
+    constexpr uintmax_t kMinBytes = 256 * 1024;
+    std::vector<std::string> out;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const auto& p = it->path();
+        if (p.extension() != ".spv") continue;
+        std::error_code sec;
+        if (it->file_size(sec) < kMinBytes || sec) continue;
+        std::ifstream f(p, std::ios::binary);
+        uint32_t w[1024];
+        f.read(reinterpret_cast<char*>(w), sizeof w);
+        const size_t n = static_cast<size_t>(f.gcount()) / 4;
+        for (size_t i = 5; i + 1 < n;) {
+            const uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+            if (len == 0) break;
+            if (op == 15) {                                     // OpEntryPoint: the execution model follows
+                if (w[i + 1] == 5) out.push_back(p.stem().string());
+                break;
+            }
+            i += len;
+        }
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+}  // namespace
+
+void compute_prewarm_start() {
+    if (!shader_cache().is_open()) return;
+    // NVIDIA only: its compiler needs 20-42 s per big compute shader (AMD: 2-5 s, no freeze to avoid). [nvn] compute_prewarm = true forces it
+    // on other GPUs, false turns it off everywhere.
+    const bool nvidia = device().properties().vendorID == 0x10DE;
+    if (!nxrt::config_get_bool("nvn", "compute_prewarm", nvidia)) return;
+    std::vector<std::string> list = big_compute_shaders(shader_cache().dir());
+    if (list.empty()) return;
+    g_ck_stop.store(false);
+    g_ck_abandoned.store(false);
+    g_ck_done.store(false);
+    g_ck_thread = std::thread([list = std::move(list)] {
+        nxrt::log_set_thread_name("nvn-cs-prewarm");
+        set_compile_thread_priority();
+        const auto t0 = std::chrono::steady_clock::now();
+        size_t built = 0, skipped = 0;
+        for (const std::string& h : list) {
+            if (g_ck_stop.load()) break;
+            const ShaderInfo* cs = shader_cache().load_stub(h);
+            const ShaderInfo* stages[6] = {nullptr, nullptr, nullptr, nullptr, nullptr, cs};
+            const ProgLayout* pl = cs ? prog_layout(stages) : nullptr;
+            VkShaderModule m = pl ? shader_module(cs) : VK_NULL_HANDLE;
+            if (!m) { ++skipped; continue; }
+            VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, ubo_robustness()};
+            ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, ubo_robustness()};
+            ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+            ci.stage.module = m;
+            ci.stage.pName = "main";
+            VkPipelineShaderStageRequiredSubgroupSizeCreateInfo subgroup_size{};
+            configure_guest_subgroup(ci.stage, subgroup_size);
+            ci.layout = pl->layout;
+            CompileLabel label("compute-prewarm", cs);
+            VkPipeline pipe = VK_NULL_HANDLE;
+            // A private cache, and no g_cache_rw_mu held while the driver compiles: the cache saver takes that lock exclusively, and while it waits
+            // for a compile of 30 s every other thread that wants the shared lock (the render thread's own pipelines) queues behind it. That
+            // froze AMD runs for 26 s and stalled one frame in a few by 430 ms. The result is merged into g_cache afterwards, which is quick.
+            VkPipelineCache local = VK_NULL_HANDLE;
+            VkPipelineCacheCreateInfo pci = {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+            vkCreatePipelineCache(vkdev(), &pci, nullptr, &local);
+            compiles_in_flight().fetch_add(1, std::memory_order_relaxed);
+            const auto tc0 = std::chrono::steady_clock::now();
+            const VkResult pr = vkCreateComputePipelines(vkdev(), local, 1, &ci, nullptr, &pipe);
+            compiles_in_flight().fetch_sub(1, std::memory_order_relaxed);
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tc0).count();
+            if (g_ck_abandoned.load()) return;                  // the back end is shutting down and gave up waiting: touch nothing
+            if (pr == VK_SUCCESS && pipe && local) {
+                vkDestroyPipeline(vkdev(), pipe, nullptr);      // only the cache entry is wanted
+                ++built;
+                VkPipelineCache dst = pipeline_cache_handle();
+                if (dst) {
+                    std::unique_lock<std::shared_mutex> lk(g_cache_rw_mu);   // briefly: the merge copies, it does not compile
+                    vkMergePipelineCaches(vkdev(), dst, 1, &local);
+                }
+                if (ms > 2000.0) NXLOG_I(kTag, "compute prewarm: %s took %.1f s to compile (the render thread would have waited for it)", h.c_str(), ms / 1000.0);
+            } else {
+                if (pipe) vkDestroyPipeline(vkdev(), pipe, nullptr);
+                ++skipped;
+            }
+            if (local) vkDestroyPipelineCache(vkdev(), local, nullptr);
+            shader_cache().release_stub_spirv(cs);              // 5 MB of words each; the stub reads them again if it is asked for
+        }
+        NXLOG_I(kTag, "compute prewarm: %zu of %zu compute shaders built ahead, %zu skipped, %.1f s", built, list.size(), skipped,
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+        g_ck_done.store(true);
+    });
+}
+
+void compute_prewarm_stop() {
+    g_ck_stop.store(true);
+    if (!g_ck_thread.joinable()) return;
+    // The thread leaves after the compile it is in. Closing must not wait a minute for a shader nobody needs any more: after a few seconds the
+    // thread is let go (it touches nothing once it returns) and the shutdown goes on.
+    for (int i = 0; i < 160 && !g_ck_done.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    if (g_ck_done.load()) g_ck_thread.join();
+    else {
+        g_ck_abandoned.store(true);
+        g_ck_thread.detach();
+    }
 }
 
 VkBuffer constant_data_buffer(const ShaderInfo* s, VkDeviceSize* range) {
@@ -2071,6 +2245,7 @@ void pipeline_shutdown() {
     ++g_gfx_fast_gen;
     g_layout_gen.fetch_add(1, std::memory_order_relaxed);
     VkDevice d = vkdev();
+    compute_prewarm_stop();
     prewarm_shutdown();
     gpl_stop();
     if (!g_cache_big || g_new_since_save.load() >= 300) save_cache();

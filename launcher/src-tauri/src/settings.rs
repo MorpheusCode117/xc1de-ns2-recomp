@@ -72,6 +72,27 @@ pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     })
 }
 
+/// The ini a new nxrt.ini starts from: 1080p docked output, built-in TAAU at 100% native render quality with dynamic-res locked,
+/// VSync on, Frame Generation off, 60 fps native step. Used by ensure_play_paths AND by apply(): the settings page can save a
+/// key before setup has written nxrt.ini, and a bare file there used to hide the whole baseline for good (ensure_play_paths
+/// only seeds a file that does not exist), so an install whose player touched a setting first ran with lock_render_size off.
+fn baseline_game_ini() -> Ini {
+    let mut ini = Ini::parse(
+        "; nxrt.ini: settings of the Xenoblade Chronicles DE recomp runtime. The launcher writes the [fs] and [aoc] paths and the keys the settings page owns; every other line is left as it is.
+",
+    );
+    ini.set("am", "operation_mode", "docked");
+    ini.set("am", "resolution", "1920x1080");
+    ini.set("gfx", "present_mode", "fifo");
+    ini.set("dlss", "upscaler", "taau");
+    ini.set("dlss", "frame_gen", "0");
+    ini.set("upscale", "render_quality", "native");
+    ini.set("upscale", "lock_render_size", "1");
+    ini.set("xc1de", "fps", "60");
+    ini.set("system", "language", "auto");
+    ini
+}
+
 /// Applies edits grouped per file. controls.ini is never created here: the game writes it with its factory bindings on first run.
 pub fn apply(dir: &Path, edits: &[Edit]) -> Result<(), String> {
     for which in ["game", "controls"] {
@@ -82,7 +103,7 @@ pub fn apply(dir: &Path, edits: &[Edit]) -> Result<(), String> {
         let path = file_for(dir, which)?;
         let mut ini = match load(&path) {
             Some(i) => i,
-            None if which == "game" => Ini::empty(),
+            None if which == "game" => baseline_game_ini(),
             None => return Err(format!("{CONTROLS_INI} does not exist yet. Start the game once so it creates it.")),
         };
         for e in mine {
@@ -172,10 +193,7 @@ pub fn install_locales(dir: &Path, p: &Paths) {
 pub fn ensure_play_paths(dir: &Path, p: &Paths) -> Result<(), String> {
     let path = dir.join(GAME_INI);
     let new = !path.exists();
-    let mut ini = load(&path).unwrap_or_else(|| {
-        Ini::parse("; nxrt.ini: settings of the Xenoblade Chronicles DE recomp runtime. The launcher writes the [fs] and [aoc] paths and the keys the settings page owns; every other line is left as it is.
-")
-    });
+    let mut ini = load(&path).unwrap_or_else(baseline_game_ini);
     let mut changed = new;
     install_locales(dir, p);
     for (s, k, v) in owned(p) {
@@ -196,20 +214,11 @@ pub fn ensure_play_paths(dir: &Path, p: &Paths) -> Result<(), String> {
         changed = true;
     }
     if new {
-        // Portable baseline: 1080p docked output, built-in TAAU at 100% native render quality with dynamic-res locked,
-        // VSync on, Frame Generation off, 60 fps native step, and logs next to the executable.
+        // The rest of the portable baseline (see baseline_game_ini), plus logs next to the executable and the 1080p window.
         ini.set("log", "path", "nxrt.log");
-        ini.set("am", "operation_mode", "docked");
-        ini.set("am", "resolution", "1920x1080");
         ini.set("gfx", "window_width", "1920");
         ini.set("gfx", "window_height", "1080");
-        ini.set("gfx", "present_mode", "fifo");
-        ini.set("dlss", "upscaler", "taau");
-        ini.set("dlss", "frame_gen", "0");
-        ini.set("upscale", "render_quality", "native");
-        ini.set("upscale", "lock_render_size", "1");
         ini.set("hdr", "mode", "auto");
-        ini.set("xc1de", "fps", "60");
     }
     if changed {
         write_atomic(&path, &ini.to_text())?;
@@ -300,5 +309,23 @@ mod tests {
         assert_eq!(ini.get("upscale", "lock_render_size").as_deref(), Some("1"));
         assert_eq!(ini.get("xc1de", "fps").as_deref(), Some("60"));
         assert_eq!(ini.get("system", "language").as_deref(), Some("auto"));
+    }
+
+    #[test]
+    fn apply_seeds_the_baseline_when_game_ini_is_missing() {
+        // a setting saved before setup used to create a bare file, and ensure_play_paths then never seeded the baseline
+        let dir = tmp("apply-baseline");
+        let edit = |s: &str, k: &str, v: &str| Edit { file: "game".into(), section: s.into(), key: k.into(), value: v.into() };
+        apply(&dir, &[edit("am", "resolution", "2560x1440"), edit("dlss", "sharpness", "0.50")]).unwrap();
+        let ini = load(&dir.join(GAME_INI)).unwrap();
+        assert_eq!(ini.get("am", "resolution").as_deref(), Some("2560x1440"));
+        assert_eq!(ini.get("gfx", "window_width").as_deref(), Some("2560"));
+        assert_eq!(ini.get("gfx", "window_height").as_deref(), Some("1440"));
+        assert_eq!(ini.get("dlss", "upscaler").as_deref(), Some("taau"));
+        assert_eq!(ini.get("dlss", "sharpness").as_deref(), Some("0.50"));
+        assert_eq!(ini.get("upscale", "render_quality").as_deref(), Some("native"));
+        assert_eq!(ini.get("upscale", "lock_render_size").as_deref(), Some("1"));
+        assert_eq!(ini.get("gfx", "present_mode").as_deref(), Some("fifo"));
+        assert_eq!(ini.get("xc1de", "fps").as_deref(), Some("60"));
     }
 }

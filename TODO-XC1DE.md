@@ -9,6 +9,9 @@ port. Nothing here has been validated beyond that.
   collected at run time (`NXRT_NVN_DUMP_MISSING`), so a new area can render with gaps until the next launch.
 - **Texture and cinematic effect errors.** Some textures and cinematic effects may still be wrong. They have not been
   catalogued.
+- **NVIDIA compute shaders.** The driver's compiler is very slow on the game's large compute shaders on a cold cache
+  (20 to 40 seconds each, nothing wrong with the shaders themselves). 0.0.2 builds them in the background at start; until
+  that has finished on a new driver or after clearing the cache, the first use of one can still stall that frame.
 - **Hardware coverage.** Testing is limited; per-vendor GPU and driver results are not recorded yet.
 - **Frame generation** options exist in the runtime but have not been validated for this game.
 - **Stencil samplers on NVIDIA** (`VUID-vkCmdDrawIndexed-format-07753`) rely on `tools/shader/patch_ds_samplers.py`

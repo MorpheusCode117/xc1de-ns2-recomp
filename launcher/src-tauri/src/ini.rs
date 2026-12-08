@@ -87,6 +87,7 @@ impl Ini {
         Ini { lines, eol, final_eol }
     }
 
+    #[cfg(test)]
     pub fn empty() -> Ini {
         Ini { lines: Vec::new(), eol: "\r\n", final_eol: true }
     }

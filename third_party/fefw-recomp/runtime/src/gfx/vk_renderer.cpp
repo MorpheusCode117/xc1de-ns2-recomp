@@ -647,18 +647,23 @@ std::unique_ptr<Renderer> Renderer::create(Device& dev, const RendererDesc& desc
     Impl& s = *r->impl_;
     s.dev = &dev;
     s.desc = desc_in;
-    // One frame in flight on an NVIDIA GPU. With two or more, the copy that presents the window texture can run while
+    // One frame in flight on an NVIDIA GPU by default. With two or more, the copy that presents the window texture can run while
     // the next frame is already drawing into it: the picture shows stripes / half-frames and flickers, the GPU falls
     // seconds behind, and the device is lost. Measured on a 4060 laptop, 2026-11-20: 3 and 2 both corrupt, 1 is clean,
     // while the same build on a 6800 XT is fine at 3. [gfx] frames_in_flight still overrides this.
+    // The XC2 project's v0.3.6 orders the window texture with a dedicated present timeline semaphore (ported here) and makes 2 the
+    // NVIDIA default. That default is NOT taken over until it is measured on this game: its own release notes list instability
+    // and high-fps load/save races on NVIDIA as a known issue. To try it: [gfx] frames_in_flight = 2.
     int fif_default = static_cast<int>(desc_in.frames_in_flight);
+    bool is_nvidia = false;
     if (dev.physical() != VK_NULL_HANDLE) {
         VkPhysicalDeviceProperties pp = {};
         vkGetPhysicalDeviceProperties(dev.physical(), &pp);
-        if (pp.vendorID == 0x10DE) fif_default = 1;
+        is_nvidia = (pp.vendorID == 0x10DE);
+        if (is_nvidia) fif_default = 1;
     }
     s.desc.frames_in_flight = static_cast<uint32_t>(std::clamp<int64_t>(config_get_int("gfx", "frames_in_flight", fif_default), 1, 3));
-    if (fif_default == 1) NXLOG_I(kTag, "frames in flight: 1 (NVIDIA default: more than one leaves the window texture racing the next frame)");
+    if (is_nvidia) NXLOG_I(kTag, "frames in flight: %u (NVIDIA default: 1; 2 orders the window texture through the present timeline)", static_cast<unsigned>(s.desc.frames_in_flight));
     PresentMode pm = desc_in.present_mode;
     const std::string cfg_pm = config_get_str("gfx", "present_mode", "");
     if (!cfg_pm.empty() && !parse_present_mode(cfg_pm.c_str(), &pm)) NXLOG_W(kTag, "unknown [gfx] present_mode '%s'", cfg_pm.c_str());
@@ -851,7 +856,7 @@ void Renderer::end_frame(SubmitPrefix* prefix) {
     s.dev->cmd_checkpoint(slot.cmd, "present_end");
     vkEndCommandBuffer(slot.cmd);
 
-    VkSemaphoreSubmitInfo waits[2] = {};
+    VkSemaphoreSubmitInfo waits[3] = {};
     uint32_t nwaits = 0;
     if (!s.headless) {
         waits[nwaits].sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
@@ -868,6 +873,13 @@ void Renderer::end_frame(SubmitPrefix* prefix) {
         waits[nwaits].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
         nwaits++;
     }
+    if (prefix && prefix->extra_wait) {
+        waits[nwaits].sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+        waits[nwaits].semaphore = prefix->extra_wait;
+        waits[nwaits].value = prefix->extra_wait_value;
+        waits[nwaits].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        nwaits++;
+    }
     VkSemaphoreSubmitInfo signal = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
     signal.semaphore = t.render_done;
     signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -877,7 +889,7 @@ void Renderer::end_frame(SubmitPrefix* prefix) {
     VkSubmitInfo2 si = {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
     si.commandBufferInfoCount = static_cast<uint32_t>(cbs.size());
     si.pCommandBufferInfos = cbs.data();
-    VkSemaphoreSubmitInfo signals[3] = {};
+    VkSemaphoreSubmitInfo signals[4] = {};
     si.waitSemaphoreInfoCount = nwaits;
     si.pWaitSemaphoreInfos = nwaits ? waits : nullptr;
     if (!s.headless) signals[si.signalSemaphoreInfoCount++] = signal;
@@ -887,6 +899,13 @@ void Renderer::end_frame(SubmitPrefix* prefix) {
         tl.semaphore = prefix->timeline;
         tl.value = prefix->value;
         tl.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    }
+    if (prefix && prefix->extra_signal) {
+        VkSemaphoreSubmitInfo& es = signals[si.signalSemaphoreInfoCount++];
+        es = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+        es.semaphore = prefix->extra_signal;
+        es.value = prefix->extra_signal_value;
+        es.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     }
     si.pSignalSemaphoreInfos = signals;
     // low latency markers go outside the queue lock (they take it themselves: the validation layer wants calls on one swapchain from different threads apart)

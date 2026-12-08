@@ -24,6 +24,7 @@
 #include "extras/hdr_pattern.h"
 #include "extras/temporal.h"
 #include "nxrt/frame_limiter.h"
+#include "nxrt/game.h"
 #include "nxrt/input_source.h"
 #include "nxrt/lowlat.h"
 #include "nxrt/nvn_backend.h"
@@ -2037,7 +2038,12 @@ void draw_settings_menu(UiHost& host, gfx::Overlay& ov) {
         // Custom sleek top header bar
         ImGui::PushStyleColor(ImGuiCol_Text, kGold);
         ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(tr("异度神剑 2  ·  系统设置", "Xenoblade Chronicles: Definitive Edition  ·  Settings"));
+        {
+            // the running game's own name, not a fixed title
+            static const std::string head_zh = std::string(nxrt::game::info().title) + "  ·  系统设置";
+            static const std::string head_en = std::string(nxrt::game::info().title) + "  ·  Settings";
+            ImGui::TextUnformatted(tr(head_zh.c_str(), head_en.c_str()));
+        }
         ImGui::PopStyleColor();
 
         const float close_w = px(92.0f);

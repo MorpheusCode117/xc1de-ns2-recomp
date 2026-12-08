@@ -340,6 +340,7 @@ void prewarm_init() {
                 boot ? "all queued from boot, in the order they were first used" : "each queued when the game sets one of its shaders ([nvn] prewarm_boot is false)");
     }
     for (const Rec& r : parts) queue_parts(r, false);           // outside g_mu: the pipeline-library side takes its own lock
+    compute_prewarm_start();                                    // the game's big compute shaders, built ahead on one background thread (nvn_pipeline.cpp)
 }
 
 void prewarm_record(const GraphicsKey& key) {

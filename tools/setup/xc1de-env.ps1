@@ -22,8 +22,8 @@ if ((Test-Path $vcvars) -and -not $env:VCToolsInstallDir) {
 $venvPy = Join-Path $repo 'tools\.venv\Scripts\python.exe'
 if (Test-Path $venvPy) { $env:XC1DE_PYTHON = $venvPy }
 
-# Zig (the release link compiles the lift with it), FFmpeg (movie decoders, avcodec-63 = FFmpeg 9.0) and a silent build
-# without libvorbis until vcpkg's libvorbis is installed.
+# Zig (the release link compiles the lift with it), FFmpeg (movie decoders, avcodec-63 = FFmpeg 9.0) and vcpkg's
+# libvorbis / libvpx (the films' sound and the VP9 films).
 $zig = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages') -Filter 'zig.zig_*' -ErrorAction SilentlyContinue |
     ForEach-Object { Get-ChildItem $_.FullName -Filter 'zig.exe' -Recurse -ErrorAction SilentlyContinue } | Select-Object -First 1
 if ($zig) { $env:XC1DE_ZIG = $zig.FullName }
@@ -31,6 +31,16 @@ $ffRoot = if ($env:XC1DE_FFMPEG_ROOT) { $env:XC1DE_FFMPEG_ROOT } else { Join-Pat
 $ff = Get-ChildItem $ffRoot -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($ff) { $env:NXRT_FFMPEG_DIR = $ff.FullName }
 # (vcvars sets VCPKG_ROOT to Visual Studio's own vcpkg, which has no libraries installed: look for the library itself.)
-$hasVorbis = foreach ($v in @($env:VCPKG_ROOT, 'C:\vcpkg')) { if ($v -and (Test-Path (Join-Path $v 'installed\x64-windows-static\lib\vorbis.lib'))) { $true } }
-if (-not $hasVorbis) { $env:NXRT_ALLOW_NO_VORBIS = '1' }
+$vcpkgWithLibs = foreach ($v in @($env:XC1DE_VCPKG_ROOT, $env:VCPKG_ROOT, 'C:\vcpkg')) {
+    if ($v -and (Test-Path (Join-Path $v 'installed\x64-windows-static\lib\vorbis.lib'))) { $v; break }
+}
+if ($vcpkgWithLibs) {
+    $env:VCPKG_ROOT = $vcpkgWithLibs
+} else {
+    # A release built without libvorbis ships films with no sound and can hang a pair of cutscenes for ~35 s, and it
+    # does so without any error (0.0.1 went out like that). So this no longer falls back to a silent build: the release
+    # link refuses to configure. Install the libraries:  vcpkg install libvorbis:x64-windows-static libvpx:x64-windows-static
+    # (a deliberately silent build still exists: set NXRT_ALLOW_NO_VORBIS=1 yourself, never for a release).
+    Write-Warning 'libvorbis (vcpkg, x64-windows-static) not found: the release link will refuse to build. Install libvorbis and libvpx with vcpkg and set VCPKG_ROOT.'
+}
 

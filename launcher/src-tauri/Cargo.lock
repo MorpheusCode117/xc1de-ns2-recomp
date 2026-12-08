@@ -4290,7 +4290,7 @@ dependencies = [
 
 [[package]]
 name = "xc1de-launcher"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "serde",
  "serde_json",
