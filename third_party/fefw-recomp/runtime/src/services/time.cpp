@@ -9,13 +9,12 @@
 // Model (one process-wide state, guarded by one mutex):
 //   * posix time of a clock = host UTC (GetSystemTimePreciseAsFileTime) + that clock's offset. The user and the local clock share the
 //     local offset (on the console the user clock is the local clock); the network and the ephemeral network clock have their own.
-//   * steady clock: ticks since start-up (kernel::system_tick, 19.2 MHz, 1 tick = 625/12 ns) + a fixed epoch of 3600 s + the internal
-//     offset + the test offset (both in ns, TimeSpanType). Seconds are the floor of that sum; the sequence is monotonic.
+//   * steady clock: raw system ticks + internal and test offsets (ns), matching the guest's shared-memory fast path.
 //   * every change of an offset rewrites the shared memory, so the guest's fast GetCurrentTime path sees the same values.
 //
 // Time shared memory (0x1000 bytes, offsets as TimeSharedMemory.cs writes them). A block is a u32 index at `off`, `pad` bytes, then two
 // slots; the live slot is (index & 1). Writers bump the index after writing the free slot.
-//   0x000 SteadyClockContext x2 (pad 4; slots 0x008, 0x020; 0x18 each): u64 internal_offset (= epoch + internal + test, ns), uuid source
+//   0x000 SteadyClockContext x2 (pad 4; slots 0x008, 0x020; 0x18 each): u64 internal_offset (= internal + test, ns), uuid source
 //   0x038 Local SystemClockContext x2 (pad 4; slots 0x040, 0x060; 0x20 each): i64 offset, {i64 time_point, uuid}
 //   0x080 Network SystemClockContext x2 (pad 4; slots 0x088, 0x0A8)
 //   0x0C8 automatic correction flag x2 (pad 0; slots 0x0CC, 0x0CD; 1 byte each)
@@ -51,8 +50,6 @@ namespace nxrt::services {
 namespace {
 
 // ---- constants ----------------------------------------------------------------------------------------------------------------
-constexpr uint64_t kSteadyEpochSeconds = 3600;                          // fixed epoch offset of the steady clock (this runtime's choice)
-constexpr uint64_t kSteadyEpochNs = kSteadyEpochSeconds * 1000000000ull;
 constexpr uint8_t kSourceId[16] = {'n', 'x', 'r', 't', '-', 's', 't', 'e', 'a', 'd', 'y', '-', 'c', 'l', 'k', '1'};   // clock_source_id
 constexpr uint32_t kShmSize = 0x1000;
 constexpr int64_t kRtcEpochUnix = 946684800;                            // 2000-01-01T00:00:00Z in posix seconds (RTC counts from here)
@@ -154,7 +151,7 @@ int64_t host_unix_now() {
 }
 
 int64_t steady_total_ns(const State& s) {
-    return static_cast<int64_t>(raw_ticks_ns() - s.tick0_ns) + static_cast<int64_t>(kSteadyEpochNs) + s.internal_ns + s.test_ns;
+    return static_cast<int64_t>(raw_ticks_ns()) + s.internal_ns + s.test_ns;
 }
 int64_t steady_secs(const State& s) { return steady_total_ns(s) / 1000000000; }
 
@@ -243,7 +240,7 @@ void write_shm(State& s) {
     const Now n = now_of(s);
 
     SteadyCtx sc{};
-    sc.internal_offset = static_cast<uint64_t>(static_cast<int64_t>(kSteadyEpochNs) + s.internal_ns + s.test_ns);
+    sc.internal_offset = static_cast<uint64_t>(s.internal_ns + s.test_ns);
     std::memcpy(sc.source, kSourceId, 16);
     lifo_write(b, kOffSteady, kPadSteady, &sc, sizeof sc);
 

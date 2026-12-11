@@ -469,6 +469,32 @@ NXTEST(romfs_missing_folder_is_error) {
     CHECK(!img.built());
 }
 
+NXTEST(romfs_builds_from_long_unprefixed_game_and_mod_paths) {
+    TempTree t;
+    const std::string deep = "/" + std::string(90, 'a') + "/" + std::string(90, 'b') + "/" + std::string(90, 'c');
+    const std::vector<uint8_t> base = pattern(16, 21), overlay = pattern(32, 22);
+    write_host(t.root, {{deep + "/game/romfs/base.bin", false, base},
+                        {deep + "/mods/Patch/romfs/overlay.bin", false, overlay}});
+
+    const auto unprefixed = [](const std::filesystem::path& path) {
+        return utf8(std::filesystem::path(path.wstring().substr(4)));
+    };
+    const auto rom = join(t.root, deep + "/game/romfs");
+    const auto mods = join(t.root, deep + "/mods");
+    REQUIRE(rom.wstring().size() > MAX_PATH + 4);
+    REQUIRE(mods.wstring().size() > MAX_PATH + 4);
+
+    struct ConfigGuard {
+        ~ConfigGuard() { nxrt::config_clear(); }
+    } cg;
+    const std::string romfs_path = unprefixed(rom), mods_path = unprefixed(mods);
+    nxrt::config_set("fs", "romfs", romfs_path.c_str());
+    nxrt::config_set("fs", "mods", mods_path.c_str());
+    RomfsImage img;
+    REQUIRE(build_from(u8path(romfs_path), img));
+    check_tree(img, {{"/base.bin", false, base}, {"/overlay.bin", false, overlay}});
+}
+
 NXTEST(romfs_nested_tree_every_file_found) {
     TempTree t;
     const std::vector<Item> items = nested_tree();

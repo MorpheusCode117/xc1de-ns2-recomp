@@ -305,6 +305,8 @@ struct Device::Impl {
     std::mutex once_mu;
     VkCommandPool once_pool = VK_NULL_HANDLE;
     VkFence once_fence = VK_NULL_HANDLE;
+    bool streamline_checked = false;
+    bool use_streamline = false;
 };
 
 namespace {
@@ -435,6 +437,14 @@ void unregister_vma_gauges() {
 // The heap whose usage the memory guard subtracts from the process commit, or -1. WDDM charges the video memory a process allocates to its
 // commit, but only dedicated memory: on a discrete GPU that is the largest device-local heap. On an integrated GPU the device-local heap is
 // system RAM (host-visible); subtracting its usage would hide real host memory from the guard, so nothing is subtracted.
+VkDeviceSize vma_adaptive_block_size(VkDeviceSize largest_local_heap) {
+    constexpr VkDeviceSize mib = 1ull << 20;
+    if (!largest_local_heap) return 0;
+    if (largest_local_heap <= 4608 * mib) return 32 * mib;
+    if (largest_local_heap <= 12800 * mib) return 64 * mib;
+    return 128 * mib;
+}
+
 int vk_guard_discount_heap(const VkPhysicalDeviceMemoryProperties& mp, VkPhysicalDeviceType type) {
     int best = -1;
     VkDeviceSize best_size = 0;
@@ -481,8 +491,39 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     const bool headless = desc.headless >= 0 ? desc.headless != 0 : config_get_bool("gfx", "headless", false);
     std::string gpu_want = !desc.gpu.empty() ? desc.gpu : config_get_str("gfx", "gpu", "");
 
-    // DLSS / DLAA: Streamline must see the instance, device and swapchain calls, so the loader functions come from sl.interposer.dll
-    const PFN_vkGetInstanceProcAddr sl_gipa = extras::streamline_preinit();
+    auto reset_instance = [&] {
+        if (surface_) {
+            if (owns_platform_surface_) platform::destroy_vulkan_surface(instance_, reinterpret_cast<uint64_t>(surface_));
+            else vkDestroySurfaceKHR(instance_, surface_, nullptr);
+            surface_ = VK_NULL_HANDLE;
+            owns_platform_surface_ = false;
+        }
+        if (messenger_) {
+            vkDestroyDebugUtilsMessengerEXT(instance_, messenger_, nullptr);
+            messenger_ = VK_NULL_HANDLE;
+        }
+        if (instance_) {
+            vkDestroyInstance(instance_, nullptr);
+            instance_ = VK_NULL_HANDLE;
+        }
+        extras::streamline_shutdown();
+        volkFinalize();
+        physical_ = VK_NULL_HANDLE;
+        queue_family_ = 0;
+        props_ = {};
+        features_ = {};
+        limits_ = {};
+        gpus_.clear();
+        gpu_index_ = 0;
+        gpu_override_matched_ = true;
+        validation_ = debug_utils_ = false;
+        impl_->errors = impl_->warnings = impl_->infos = impl_->verbose = 0;
+        std::lock_guard<std::mutex> lk(impl_->first_error_mu);
+        impl_->first_error.clear();
+    };
+
+    // Select through native Vulkan first, including surface support, before loading NVIDIA's hooks.
+    const PFN_vkGetInstanceProcAddr sl_gipa = impl_->use_streamline ? extras::streamline_preinit() : nullptr;
     if (sl_gipa) volkInitializeCustom(sl_gipa);
     else if (volkInitialize() != VK_SUCCESS)
         return fail("no Vulkan loader found (vulkan-1.dll): install the GPU driver - it ships the loader, and there is no "
@@ -708,7 +749,24 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     vkGetPhysicalDeviceProperties(physical_, &props_);
     note_render_gpu_info(static_cast<int>(pick), gpus_[pick].vendor_id, gpus_[pick].name.c_str());
 
-    extras::streamline_check_framegen(physical_);   // before device/swapchain hooks can allocate FG resources
+    if (!impl_->streamline_checked) {
+        impl_->streamline_checked = true;
+        if (extras::streamline_requested()) {
+            if (props_.vendorID == 0x10deu) {
+                reset_instance();
+                impl_->use_streamline = true;
+                return init(desc, error);
+            }
+            NXLOG_W(kTag, "Streamline disabled on %s (vendor 0x%04x): DLSS requires NVIDIA", props_.deviceName, props_.vendorID);
+        }
+    }
+    if (sl_gipa && props_.vendorID != 0x10deu) {
+        NXLOG_W(kTag, "Streamline selected a non-NVIDIA GPU; retrying with native Vulkan");
+        reset_instance();
+        impl_->use_streamline = false;
+        return init(desc, error);
+    }
+    extras::streamline_check_framegen(physical_, props_.vendorID);
 
     // features: the NVN back end wants everything the GPU offers (translated Maxwell shaders use Float64, subgroup operations,
     // DrawParameters, image gather, non-uniform indexing, geometry stages ...), so the device is created with every core 1.0
@@ -942,7 +1000,16 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     dci.enabledExtensionCount = static_cast<uint32_t>(dev_exts.size());
     dci.ppEnabledExtensionNames = dev_exts.data();
     r = vkCreateDevice(physical_, &dci, nullptr, &device_);
-    if (r != VK_SUCCESS) return fail("vkCreateDevice failed (" + std::to_string(r) + ")");
+    if (r != VK_SUCCESS) {
+        if (sl_gipa && r == VK_ERROR_EXTENSION_NOT_PRESENT) {
+            NXLOG_W(kTag, "vkCreateDevice failed through Streamline (%d); retrying with native Vulkan", static_cast<int>(r));
+            device_ = VK_NULL_HANDLE;
+            reset_instance();
+            impl_->use_streamline = false;
+            return init(desc, error);
+        }
+        return fail("vkCreateDevice failed (" + std::to_string(r) + ")");
+    }
     if (sl_gipa) {
         // Resolve the device loader from the interposer itself. Do not let device loading
         // replace the swapchain hooks with driver pointers (including on recreation).
@@ -976,6 +1043,14 @@ bool Device::init(const DeviceDesc& desc, std::string* error) {
     aci.instance = instance_;
     aci.vulkanApiVersion = VK_API_VERSION_1_3;
     aci.pVulkanFunctions = &vf;
+    if (config_get_bool("gfx", "vma_adaptive_blocks", false)) {
+        aci.preferredLargeHeapBlockSize = vma_adaptive_block_size(gpus_[gpu_index_].vram_bytes);
+        if (aci.preferredLargeHeapBlockSize)
+            NXLOG_I(kTag, "VMA default pools: preferred block size %llu MiB",
+                    static_cast<unsigned long long>(aci.preferredLargeHeapBlockSize >> 20));
+        else
+            NXLOG_W(kTag, "VMA adaptive blocks: no device-local heap size, keeping VMA defaults");
+    }
     r = vmaCreateAllocator(&aci, &vma_);
     if (r != VK_SUCCESS) return fail("vmaCreateAllocator failed (" + std::to_string(r) + ")");
     register_vma_gauges(vma_, props_.deviceType);

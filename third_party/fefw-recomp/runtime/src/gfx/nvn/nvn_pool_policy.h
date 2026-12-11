@@ -2,6 +2,8 @@
 // Pure pool import/destruction policy helpers shared between nvn_gpu_pool.cpp and unit tests.
 #pragma once
 
+#include <volk.h>
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -9,6 +11,30 @@
 namespace nxrt::nvn::be::gpu {
 
 constexpr uint32_t kVendorNvidia = 0x10DE;
+
+inline int pool_host_memory_type(const VkPhysicalDeviceMemoryProperties& mp, uint32_t host_bits, uint32_t buffer_bits,
+                                 bool prefer_cached, bool integrated) {
+    const uint32_t compatible = host_bits & buffer_bits;
+    constexpr VkMemoryPropertyFlags unsupported = VK_MEMORY_PROPERTY_PROTECTED_BIT | VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD;
+    constexpr VkMemoryPropertyFlags cached = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+                                            VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+    int best = -1, best_score = -1;
+    for (uint32_t i = 0; i < mp.memoryTypeCount; ++i) {
+        const auto flags = mp.memoryTypes[i].propertyFlags;
+        if (!(compatible & (1u << i)) || (flags & unsupported)) continue;
+        if (!prefer_cached) return static_cast<int>(i);
+        int score = 0;
+        if ((flags & cached) == cached && !(flags & VK_MEMORY_PROPERTY_DEVICE_UNCACHED_BIT_AMD)) {
+            const bool local = (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
+            score = local == integrated ? 2 : 1;
+        }
+        if (score > best_score) {
+            best = static_cast<int>(i);
+            best_score = score;
+        }
+    }
+    return best;
+}
 
 // Auto decision for unviewed (VAMM / MapPhysicalMemory) chunking when [nvn] pool_chunk_unviewed is unset.
 // NVIDIA always chunks; non-NVIDIA (AMD/Intel) chunks under mirror_capture using disjoint 32 MiB host slices. Combined

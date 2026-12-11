@@ -79,31 +79,35 @@ struct Entry {
     std::atomic<bool> boosted{false};
 };
 
-std::mutex g_mu;
-std::condition_variable g_cv;
+// Workers and their guarded state survive CRT teardown; explicit shutdown still joins them.
+std::mutex& g_mu = *new std::mutex;
+std::condition_variable& g_cv = *new std::condition_variable;
 bool g_inited = false, g_enabled = false, g_stop = false, g_lto = false, g_cold = true;
 std::atomic<bool> g_on{false};
 std::atomic<bool> g_discard{false};
 std::atomic<bool> g_prepare_cache{false};      // shader preparation keeps what it compiled in the pipeline cache file ([nvn] prepare_cache)
 std::atomic<uint64_t> g_prep_fast{0};          // shader preparation: parts that took under 2 ms (the driver found them in its cache)          // shader preparation: a part is thrown away as soon as it is made (the driver keeps what it compiled)
-std::unordered_map<std::string, Entry> g_libs;             // node based: a reference to an entry stays valid while others are added
-std::deque<std::function<void()>> g_exact_q;   // [nvn] gpl_async: parts a deferred draw needs, exactly as it needs them (first in line)
-std::unordered_set<std::string> g_exact_pending;
+auto& g_libs = *new std::unordered_map<std::string, Entry>;   // node references survive insertion
+auto& g_exact_q = *new std::deque<std::function<void()>>;     // deferred draws first
+auto& g_exact_pending = *new std::unordered_set<std::string>;
 // Async SPIR-V patching & vkCreateShaderModule offload: keyed by GraphicsKey::hash() with exact key comparison.
 struct ResolvedSm {
     GraphicsKey key;
     StageModules sm;
     bool ok = false;
 };
-std::unordered_map<uint64_t, std::vector<ResolvedSm>> g_resolved_sm;
-std::unordered_map<uint64_t, std::vector<GraphicsKey>> g_resolve_pending;
+auto& g_resolved_sm = *new std::unordered_map<uint64_t, std::vector<ResolvedSm>>;
+auto& g_resolve_pending = *new std::unordered_map<uint64_t, std::vector<GraphicsKey>>;
 std::atomic<int64_t> g_frame_seen_ns{0};      // when the replay last saw the present count move
-std::deque<std::function<void()>> g_pre_q;     // parts of the key file's pipelines (gpl_prebuild): after the hot programs, before the cold ones
-std::deque<Job> g_hot_q, g_cold_q;    // hot: programs a command buffer was recorded with (oldest first); cold: set but not yet bound (newest first)
-std::vector<RasterKey> g_rasters;
-std::deque<std::array<const ShaderInfo*, 3>> g_programs;   // the most recent programs, for the raster flags that show up later
-std::set<std::array<const ShaderInfo*, 3>> g_seen, g_hot, g_covered;
-std::vector<std::thread> g_workers;
+auto& g_pre_q = *new std::deque<std::function<void()>>;
+auto& g_hot_q = *new std::deque<Job>;
+auto& g_cold_q = *new std::deque<Job>;
+auto& g_rasters = *new std::vector<RasterKey>;
+auto& g_programs = *new std::deque<std::array<const ShaderInfo*, 3>>;
+auto& g_seen = *new std::set<std::array<const ShaderInfo*, 3>>;
+auto& g_hot = *new std::set<std::array<const ShaderInfo*, 3>>;
+auto& g_covered = *new std::set<std::array<const ShaderInfo*, 3>>;
+auto& g_workers = *new std::vector<std::thread>;
 // Optimised replacements for linked pipelines (gpl_upgrade): the draw links first, a background thread then makes the whole pipeline (or links the
 // same parts with link-time optimisation) and the pipeline lookup swaps it in.
 enum class UpMode { Off, Whole, Lto };
@@ -115,9 +119,9 @@ struct UpJob {
 };
 UpMode g_up_mode = UpMode::Off;
 bool g_retain = false;                     // parts keep what a link-time optimised link needs
-std::deque<UpJob> g_up_q;
-std::condition_variable g_up_cv;
-std::vector<std::thread> g_up_workers;
+auto& g_up_q = *new std::deque<UpJob>;
+std::condition_variable& g_up_cv = *new std::condition_variable;
+auto& g_up_workers = *new std::vector<std::thread>;
 int g_up_running = 0;
 GplStats g_stats;
 uint64_t g_logged_sig = 0;

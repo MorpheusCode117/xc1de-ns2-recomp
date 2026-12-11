@@ -53,9 +53,10 @@ void begin() {
 
 }  // namespace
 
-NXTEST(boosts_a_lowest_band_thread_that_other_programs_starve) {
+static void check_starvation_boost(bool lean) {
     begin();
     nxrt::config_set("sched", "affinity", "strict");   // the pinned placement of [sched] affinity = strict
+    nxrt::config_set("sched", "starvation_lean", lean ? "true" : "false");
     k::sched_reset_for_tests();
     const k::SchedInfo si = k::sched_info();
     if (!si.active) {
@@ -102,4 +103,12 @@ NXTEST(boosts_a_lowest_band_thread_that_other_programs_starve) {
     CHECK_MSG(without < 500, "the hogs did not starve the thread: the test setup does not show the problem");
     CHECK_MSG(boosts > 0, "the guard never boosted the starved thread");
     CHECK_MSG(with >= 800, "the starved thread got under 800 ms of CPU in 4 s with the guard: it does not keep the thread moving");
+}
+
+NXTEST(boosts_a_lowest_band_thread_that_other_programs_starve) {
+    check_starvation_boost(false);
+}
+
+NXTEST(lean_mode_still_boosts_a_starved_thread) {
+    check_starvation_boost(true);
 }

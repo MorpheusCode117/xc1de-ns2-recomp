@@ -5,6 +5,7 @@
 // "dump_threads" request file next to the exe.
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -34,6 +35,7 @@ using Clock = std::chrono::steady_clock;
 
 std::atomic<uint64_t> g_frames{0};
 std::atomic<uint64_t> g_progress{0};   // heartbeats that are not frames (diag_progress)
+std::atomic<int> g_long_ops{0};
 std::atomic<uint32_t> g_fires{0};
 std::atomic<bool> g_running{false};
 std::atomic<bool> g_exiting{false};   // set by diag_set_exiting: the frames are meant to stop, so a still tick is not a freeze
@@ -200,15 +202,17 @@ void log_lines(const std::string& text) {
     }
 }
 
-void write_report(const std::string& path, const std::string& text) {
-    if (path.empty()) return;
+bool write_report(const std::string& path, const std::string& text) {
+    if (path.empty()) return false;
     FILE* f = std::fopen(path.c_str(), "wb");
     if (!f) {
         NXLOG_W("watchdog", "cannot write report file %s", path.c_str());
-        return;
+        return false;
     }
-    std::fwrite(text.data(), 1, text.size(), f);
-    std::fclose(f);
+    const bool written = std::fwrite(text.data(), 1, text.size(), f) == text.size();
+    const bool closed = std::fclose(f) == 0;
+    if (!written || !closed) NXLOG_W("watchdog", "incomplete report file %s", path.c_str());
+    return written && closed;
 }
 
 std::mutex g_report_mu;
@@ -239,14 +243,15 @@ std::string diag_extra_reports() {
 namespace {
 
 // Header line, then the thread dump. Goes to the log and the report file; returns the full text for on_fire.
-std::string emit_dump(const std::string& report_path, const std::string& header) {
+std::string emit_dump(const std::string& report_path, const std::string& header, bool* wrote_file = nullptr) {
     std::string text = header;
     text += '\n';
     text += dump_text();
     text += kernel::sync_wait_report();
     text += extra_reports();
     log_lines(text);
-    write_report(report_path, text);
+    const bool wrote = write_report(report_path, text);
+    if (wrote_file) *wrote_file = wrote;
     return text;
 }
 
@@ -278,6 +283,8 @@ struct Control {
     std::thread th;
     // Parameters, written by watchdog_start before the thread is created.
     double threshold_s = 0;
+    double boot_threshold_s = 0;
+    double recovery_s = 0;
     uint32_t poll_ms = 250;
     std::string report_path;   // "" = no file
     std::string request_path;  // <exe dir>\dump_threads
@@ -297,14 +304,46 @@ void run_loop(Control* c) {
     uint64_t last_seen = g_frames.load(std::memory_order_relaxed);
     uint64_t last_progress = g_progress.load(std::memory_order_relaxed);
     bool fired = false;
+    bool unrecovered = false, auto_report = false, pending_delete = false;
+    bool recovering = false;
+    uint64_t freeze_frame = 0, recovery_frame = 0;
+    Clock::time_point recovery_start{}, last_frame_time{}, stall_start{};
+    const double max_gap_s = std::max(c->recovery_s, c->poll_ms * 2.0 / 1000.0);
     for (;;) {
+        bool stopping;
         {
             std::unique_lock<std::mutex> lk(c->m);
-            if (c->cv.wait_for(lk, std::chrono::milliseconds(c->poll_ms), [c] { return c->stop; })) break;
+            stopping = c->cv.wait_for(lk, std::chrono::milliseconds(c->poll_ms), [c] { return c->stop; });
         }
         const Clock::time_point now = Clock::now();
+        const bool in_long_op = g_long_ops.load(std::memory_order_acquire) > 0;
         const uint64_t frames = g_frames.load(std::memory_order_relaxed);
-        const uint64_t progress = g_progress.load(std::memory_order_relaxed);
+        const uint64_t progress = g_progress.load(std::memory_order_acquire);
+        if (pending_delete && !unrecovered) {
+            if (DeleteFileA(c->report_path.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND) pending_delete = false;
+        }
+        if (unrecovered && frames > last_seen && frames > freeze_frame) {
+            if (!recovering || std::chrono::duration<double>(now - last_frame_time).count() > max_gap_s) {
+                recovering = true;
+                recovery_start = now;
+                recovery_frame = last_seen;
+            }
+            last_frame_time = now;
+            if (frames - recovery_frame >= 3 && std::chrono::duration<double>(now - recovery_start).count() >= c->recovery_s) {
+                if (auto_report && !c->report_path.empty()) {
+                    if (!DeleteFileA(c->report_path.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) {
+                        pending_delete = true;
+                        NXLOG_W("watchdog", "cannot remove recovered freeze report %s (error %lu); will retry",
+                                c->report_path.c_str(), static_cast<unsigned long>(GetLastError()));
+                    }
+                }
+                NXLOG_I("watchdog", "recovered after %.1f s stall at frame %llu%s",
+                        std::chrono::duration<double>(now - stall_start).count(), static_cast<unsigned long long>(frames),
+                        auto_report ? (pending_delete ? "; report removal deferred" : "; cleared freeze report") : "");
+                unrecovered = auto_report = recovering = false;
+            }
+        }
+        if (stopping) break;
         if (frames != last_seen || progress != last_progress) {
             last_seen = frames;
             last_progress = progress;
@@ -318,24 +357,30 @@ void run_loop(Control* c) {
             DeleteFileA(own ? own_request.c_str() : c->request_path.c_str());
             std::string header;
             appendf(header, "THREAD DUMP REQUESTED (frame count %llu)", static_cast<unsigned long long>(frames));
-            emit_dump(c->report_path, header);
+            bool wrote = false;
+            emit_dump(c->report_path, header, &wrote);
+            if (wrote) auto_report = pending_delete = false;
             const double resample = config_get_double("diag", "freeze_resample_s", 0.0);   // a second sample: what changed in the meantime
             if (resample > 0) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(static_cast<int64_t>(resample * 1000)));
                 std::string h2;
                 appendf(h2, "THREAD DUMP SECOND SAMPLE %.1f s later (frame count %llu)", resample, static_cast<unsigned long long>(g_frames.load(std::memory_order_relaxed)));
-                emit_dump(c->report_path, h2);
+                bool wrote2 = false;
+                emit_dump(c->report_path, h2, &wrote2);
+                if (wrote2) auto_report = pending_delete = false;
             }
         }
         const double idle_s = std::chrono::duration<double>(now - last_change).count();
         // A window closed on purpose stops the frames: measured on a laptop, closing the game wrote a FREEZE report 10 s
         // later that read exactly like a hang, and it is what a player would attach to a bug report.
-        if (!fired && !g_exiting.load(std::memory_order_relaxed) && idle_s >= c->threshold_s) {
+        const double limit = (frames == 0 || in_long_op) ? c->boot_threshold_s : c->threshold_s;
+        if (!fired && !g_exiting.load(std::memory_order_relaxed) && idle_s >= limit) {
             fired = true;
             std::string header;
             appendf(header, "FREEZE: no frame tick for %.1f s (frame count %llu)", idle_s,
                     static_cast<unsigned long long>(frames));
-            std::string text = emit_dump(c->report_path, header);
+            bool wrote = false;
+            std::string text = emit_dump(c->report_path, header, &wrote);
             // [diag] freeze_resample_s: a second dump after that many seconds, so a stalled thread (same place) can be told from a busy one
             const double resample = config_get_double("diag", "freeze_resample_s", 0.0);
             if (resample > 0 && g_frames.load(std::memory_order_relaxed) == frames) {
@@ -343,9 +388,16 @@ void run_loop(Control* c) {
                 if (g_frames.load(std::memory_order_relaxed) == frames) {
                     std::string h2;
                     appendf(h2, "FREEZE SECOND SAMPLE: still no frame tick %.1f s later (frame count %llu)", resample, static_cast<unsigned long long>(frames));
-                    text += emit_dump(c->report_path, h2);
+                    bool wrote2 = false;
+                    text += emit_dump(c->report_path, h2, &wrote2);
+                    wrote = wrote || wrote2;
                 }
             }
+            if (!unrecovered || frames != freeze_frame) stall_start = last_change;
+            unrecovered = true;
+            auto_report = auto_report || wrote || pending_delete;
+            pending_delete = recovering = false;
+            freeze_frame = frames;
             if (c->on_fire) c->on_fire(text.c_str(), c->user);
             g_fires.fetch_add(1, std::memory_order_relaxed);
         }
@@ -363,6 +415,8 @@ void watchdog_start(const WatchdogOptions& opt) {
     if (!(secs > 0)) return;      // disabled (also for a NaN value)
     const std::string exe = exe_path();
     c.threshold_s = secs;
+    c.boot_threshold_s = std::max(secs, config_get_double("diag", "watchdog_boot_seconds", 60.0));
+    c.recovery_s = std::min(2.0, secs);
     c.poll_ms = opt.poll_ms ? opt.poll_ms : 1;
     c.report_path = opt.report_path ? std::string(opt.report_path) : default_report_path(exe);
     c.request_path = exe_dir(exe) + "\\dump_threads";
@@ -398,6 +452,11 @@ std::atomic<void (*)()> g_frame_listener{nullptr};
 }
 void diag_set_frame_listener(void (*fn)()) { g_frame_listener.store(fn); }
 void diag_progress() { g_progress.fetch_add(1, std::memory_order_relaxed); }
+void diag_long_op_begin() { g_long_ops.fetch_add(1, std::memory_order_acq_rel); }
+void diag_long_op_end() {
+    g_progress.fetch_add(1, std::memory_order_release);
+    g_long_ops.fetch_sub(1, std::memory_order_release);
+}
 void diag_frame_tick_nolisten() { g_frames.fetch_add(1, std::memory_order_relaxed); }
 void diag_frame_tick() {
     g_frames.fetch_add(1, std::memory_order_relaxed);

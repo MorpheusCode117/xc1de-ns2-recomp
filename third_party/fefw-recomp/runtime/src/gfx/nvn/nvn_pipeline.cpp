@@ -20,6 +20,7 @@
 #include <unordered_set>
 
 #include "nxrt/config.h"
+#include "nxrt/diag.h"
 #include "nxrt/ftrace.h"
 #include "nxrt/gauge.h"
 #include "nxrt/log.h"
@@ -117,8 +118,12 @@ std::mutex g_cache_mu;
 std::atomic<bool> g_cache_ready{false};
 std::atomic<bool> g_gpl_cache_ready{false};
 std::atomic<bool> g_cache_save_on{true};
-std::shared_mutex g_cache_rw_mu;   // shared by pipeline compiles, exclusive for vkGetPipelineCacheData & shutdown
+std::shared_mutex g_cache_rw_mu;   // Intel's cache readback races driver compilation.
 std::mutex g_save_mu;              // serialises writing pipeline_cache.bin.tmp -> pipeline_cache.bin
+
+bool pipeline_cache_locked() {
+    return device().properties().vendorID == 0x8086u;
+}
 
 std::string trim_lower(std::string s) {
     auto not_ws = [](unsigned char c) { return !std::isspace(c); };
@@ -188,7 +193,8 @@ void ensure_gpl_cache() {
     VkPipelineCacheCreateInfo ci = {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
     vkCreatePipelineCache(vkdev(), &ci, nullptr, &g_gpl_cache);
     if (g_gpl_cache != VK_NULL_HANDLE && g_cache != VK_NULL_HANDLE) {
-        std::shared_lock<std::shared_mutex> cache_lk(g_cache_rw_mu);
+        std::shared_lock<std::shared_mutex> cache_lk(g_cache_rw_mu, std::defer_lock);
+        if (pipeline_cache_locked()) cache_lk.lock();
         vkMergePipelineCaches(vkdev(), g_gpl_cache, 1, &g_cache);
     }
     g_gpl_cache_ready.store(true, std::memory_order_release);
@@ -201,7 +207,8 @@ void save_cache() {
     size_t n = 0;
     std::string path;
     {
-        std::unique_lock<std::shared_mutex> lk(g_cache_rw_mu);
+        std::unique_lock<std::shared_mutex> lk(g_cache_rw_mu, std::defer_lock);
+        if (pipeline_cache_locked()) lk.lock();
         if (!g_cache || g_cache_path.empty() || !g_cache_save_on.load(std::memory_order_relaxed)) return;
         g_cache_dirty.store(false);
         g_new_since_save.store(0);
@@ -1133,6 +1140,7 @@ std::string compiling_now_report() {
 }
 
 VkResult create_graphics_pipeline_tracked(VkDevice dev, VkPipelineCache cache, const VkGraphicsPipelineCreateInfo* gi, VkPipeline* out) {
+    const nxrt::WatchdogLongOp long_op(nxrt::hitch_on_render_thread());
     compiles_in_flight().fetch_add(1, std::memory_order_relaxed);
     const uint64_t t0 = nxrt::hitch_ticks();
     // Centralised here so whole pipelines, GPL parts and prewarm workers agree.
@@ -1143,7 +1151,7 @@ VkResult create_graphics_pipeline_tracked(VkDevice dev, VkPipelineCache cache, c
     for (size_t i = 0; i < stages.size(); ++i) configure_guest_subgroup(stages[i], sizes[i]);
     info.pStages = stages.data();
     std::shared_lock<std::shared_mutex> cache_lk(g_cache_rw_mu, std::defer_lock);
-    if (cache != VK_NULL_HANDLE) cache_lk.lock();
+    if (cache != VK_NULL_HANDLE && pipeline_cache_locked()) cache_lk.lock();
     const VkResult r = vkCreateGraphicsPipelines(dev, cache, 1, &info, nullptr, out);
     if (nxrt::hitch_on_render_thread()) nxrt::hitch_phase_add(nxrt::kHpRenderPipeline, nxrt::hitch_ticks() - t0);
     compiles_in_flight().fetch_sub(1, std::memory_order_relaxed);
@@ -1151,10 +1159,11 @@ VkResult create_graphics_pipeline_tracked(VkDevice dev, VkPipelineCache cache, c
 }
 
 VkResult create_compute_pipeline_tracked(VkDevice dev, VkPipelineCache cache, const VkComputePipelineCreateInfo* ci, VkPipeline* out) {
+    const nxrt::WatchdogLongOp long_op(nxrt::hitch_on_render_thread());
     compiles_in_flight().fetch_add(1, std::memory_order_relaxed);
     const uint64_t t0 = nxrt::hitch_ticks();
     std::shared_lock<std::shared_mutex> cache_lk(g_cache_rw_mu, std::defer_lock);
-    if (cache != VK_NULL_HANDLE) cache_lk.lock();
+    if (cache != VK_NULL_HANDLE && pipeline_cache_locked()) cache_lk.lock();
     const VkResult r = vkCreateComputePipelines(dev, cache, 1, ci, nullptr, out);
     if (nxrt::hitch_on_render_thread()) nxrt::hitch_phase_add(nxrt::kHpRenderPipeline, nxrt::hitch_ticks() - t0);
     compiles_in_flight().fetch_sub(1, std::memory_order_relaxed);
@@ -1410,9 +1419,9 @@ VkPipeline compute_pipeline(const ShaderInfo* cs, const ProgLayout& layout) {
 }
 
 namespace {
-std::thread g_ck_thread;
+// ExitProcess can skip explicit shutdown; never destroy a joinable thread in DLL detach.
+std::thread& g_ck_thread = *new std::thread;
 std::atomic<bool> g_ck_stop{false};
-std::atomic<bool> g_ck_abandoned{false};     // stop() gave up waiting: the thread must touch nothing when its compile returns
 std::atomic<bool> g_ck_done{true};            // the thread has left its loop (a compile cannot be interrupted: one takes up to a minute)
 
 // The compute shaders of the shader cache big enough to matter: the whole game has about thirty, twenty of them 5 MB of SPIR-V. Found by size, then by
@@ -1446,6 +1455,7 @@ std::vector<std::string> big_compute_shaders(const std::string& dir) {
 }  // namespace
 
 void compute_prewarm_start() {
+    if (g_ck_thread.joinable()) return;
     if (!shader_cache().is_open()) return;
     // NVIDIA only: its compiler needs 20-42 s per big compute shader (AMD: 2-5 s, no freeze to avoid). [nvn] compute_prewarm = true forces it
     // on other GPUs, false turns it off everywhere.
@@ -1454,7 +1464,6 @@ void compute_prewarm_start() {
     std::vector<std::string> list = big_compute_shaders(shader_cache().dir());
     if (list.empty()) return;
     g_ck_stop.store(false);
-    g_ck_abandoned.store(false);
     g_ck_done.store(false);
     g_ck_thread = std::thread([list = std::move(list)] {
         nxrt::log_set_thread_name("nvn-cs-prewarm");
@@ -1478,9 +1487,7 @@ void compute_prewarm_start() {
             ci.layout = pl->layout;
             CompileLabel label("compute-prewarm", cs);
             VkPipeline pipe = VK_NULL_HANDLE;
-            // A private cache, and no g_cache_rw_mu held while the driver compiles: the cache saver takes that lock exclusively, and while it waits
-            // for a compile of 30 s every other thread that wants the shared lock (the render thread's own pipelines) queues behind it. That
-            // froze AMD runs for 26 s and stalled one frame in a few by 430 ms. The result is merged into g_cache afterwards, which is quick.
+            // Keep speculative compiler work out of the shared cache.
             VkPipelineCache local = VK_NULL_HANDLE;
             VkPipelineCacheCreateInfo pci = {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
             vkCreatePipelineCache(vkdev(), &pci, nullptr, &local);
@@ -1489,13 +1496,13 @@ void compute_prewarm_start() {
             const VkResult pr = vkCreateComputePipelines(vkdev(), local, 1, &ci, nullptr, &pipe);
             compiles_in_flight().fetch_sub(1, std::memory_order_relaxed);
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tc0).count();
-            if (g_ck_abandoned.load()) return;                  // the back end is shutting down and gave up waiting: touch nothing
             if (pr == VK_SUCCESS && pipe && local) {
                 vkDestroyPipeline(vkdev(), pipe, nullptr);      // only the cache entry is wanted
                 ++built;
                 VkPipelineCache dst = pipeline_cache_handle();
                 if (dst) {
-                    std::unique_lock<std::shared_mutex> lk(g_cache_rw_mu);   // briefly: the merge copies, it does not compile
+                    std::unique_lock<std::shared_mutex> lk(g_cache_rw_mu, std::defer_lock);
+                    if (pipeline_cache_locked()) lk.lock();
                     vkMergePipelineCaches(vkdev(), dst, 1, &local);
                 }
                 if (ms > 2000.0) NXLOG_I(kTag, "compute prewarm: %s took %.1f s to compile (the render thread would have waited for it)", h.c_str(), ms / 1000.0);
@@ -1515,14 +1522,9 @@ void compute_prewarm_start() {
 void compute_prewarm_stop() {
     g_ck_stop.store(true);
     if (!g_ck_thread.joinable()) return;
-    // The thread leaves after the compile it is in. Closing must not wait a minute for a shader nobody needs any more: after a few seconds the
-    // thread is let go (it touches nothing once it returns) and the shutdown goes on.
-    for (int i = 0; i < 160 && !g_ck_done.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    if (g_ck_done.load()) g_ck_thread.join();
-    else {
-        g_ck_abandoned.store(true);
-        g_ck_thread.detach();
-    }
+    // Vulkan objects must outlive the driver's in-progress compile.
+    if (!g_ck_done.load()) NXLOG_I(kTag, "waiting for the active compute prewarm compile before shutdown");
+    g_ck_thread.join();
 }
 
 VkBuffer constant_data_buffer(const ShaderInfo* s, VkDeviceSize* range) {
@@ -2283,7 +2285,8 @@ void pipeline_shutdown() {
     if (g_driver_const_made) device().destroy_buffer(g_driver_const);
     g_driver_const_made = false;
     {
-        std::unique_lock<std::shared_mutex> lk(g_cache_rw_mu);
+        std::unique_lock<std::shared_mutex> lk(g_cache_rw_mu, std::defer_lock);
+        if (pipeline_cache_locked()) lk.lock();
         if (g_cache) vkDestroyPipelineCache(d, g_cache, nullptr);
         if (g_gpl_cache) vkDestroyPipelineCache(d, g_gpl_cache, nullptr);
         g_cache = VK_NULL_HANDLE;

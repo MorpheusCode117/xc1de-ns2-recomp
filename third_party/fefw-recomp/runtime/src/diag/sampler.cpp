@@ -8,7 +8,7 @@
 // "prof_samples.folded" in the working folder), now and then and at shutdown:
 //   <label>;<thread>;<outermost frame>;...;<leaf frame> <count>
 // The label is the scene a script marked with `@log SCENE start NAME` (empty when none). Frames in mpr.exe are named from the linker map
-// (lifted game functions are f_<guest address>); frames in other modules show as module!+0x<offset>. `prof_report.py` (local test script) turns the file
+// or the lifted function table; unnamed frames show as module!+0x<offset>. `prof_report.py` (local test script) turns the file
 // into tables. Cost: a few percent of one core per 100 Hz and 10 threads; each sampled thread is stopped for a few microseconds per sample.
 #include <windows.h>
 
@@ -25,6 +25,7 @@
 
 #include "nxrt/config.h"
 #include "nxrt/diag.h"
+#include "nxrt/dispatch.h"
 #include "nxrt/log.h"
 #include "nxrt/symbols.h"
 #include "stackwalk.h"
@@ -137,11 +138,25 @@ std::string frame_name(uint64_t addr, std::unordered_map<uint64_t, std::string>&
     if (it != cache.end()) return it->second;
     const SymbolInfo si = symbols_lookup(addr);
     std::string n;
+    uint64_t sym_offset = si.sym_offset;
     if (si.from_map && !si.symbol.empty()) {
         n = si.symbol;
+    } else if (si.module != "?" && !si.module.empty() && addr - si.offset == reinterpret_cast<uint64_t>(GetModuleHandleW(nullptr))) {
+        DWORD64 image_base = 0;
+        const auto* entry = RtlLookupFunctionEntry(addr, &image_base, nullptr);
+        // A nearby lifted function is not necessarily the owner of a native frame.
+        const uint64_t start = entry ? image_base + entry->BeginAddress : addr;
+        if (const uint64_t guest = guest_function_of(start, true)) {
+            char b[24];
+            std::snprintf(b, sizeof b, "f_%llx", static_cast<unsigned long long>(guest));
+            n = b;
+            sym_offset = addr - start;
+        }
+    }
+    if (!n.empty()) {
         if (std::find(offsets.begin(), offsets.end(), n) != offsets.end()) {
             char b[24];
-            std::snprintf(b, sizeof b, "+0x%llx", static_cast<unsigned long long>(si.sym_offset));
+            std::snprintf(b, sizeof b, "+0x%llx", static_cast<unsigned long long>(sym_offset));
             n += b;
         }
     } else if (si.module != "?" && !si.module.empty()) {

@@ -130,6 +130,7 @@ Table* table_for_write() {
 struct ByHost {
     std::vector<std::pair<uint64_t, uint64_t>> v;   // (host fn address, guest address) sorted by host address
     size_t built_for = ~size_t(0);
+    uint32_t epoch = 0;
 };
 std::mutex g_byhost_lock;
 ByHost g_byhost;
@@ -202,7 +203,7 @@ void fn_register(uint64_t guest_addr, GuestFn fn) {
     t->slots[h].addr.store(guest_addr, std::memory_order_release);
     flat_put(guest_addr, fn);
     t->used++;
-    g_fn_count.fetch_add(1, std::memory_order_relaxed);
+    g_fn_count.fetch_add(1, std::memory_order_release);
 }
 
 GuestFn fn_lookup(uint64_t guest_addr) {
@@ -221,20 +222,21 @@ size_t fn_count() { return g_fn_count.load(std::memory_order_relaxed); }
 
 void fn_clear() {
     std::lock_guard<std::mutex> lk(g_write);
+    std::lock_guard<std::mutex> l2(g_byhost_lock);
     g_table.store(nullptr);
     if (nx_fn_flat) std::memset(nx_fn_flat, 0, kFlatSpan);
     if (uint32_t* sf = g_sdk_flat.load(std::memory_order_relaxed)) std::memset(sf, 0, kSdkSpan);
     g_fn_epoch.fetch_add(1, std::memory_order_release);
     g_all_tables.clear();
     g_fn_count = 0;
-    std::lock_guard<std::mutex> l2(g_byhost_lock);
     g_byhost = {};
 }
 
-uint64_t guest_function_of(uint64_t host_rip) {
+uint64_t guest_function_of(uint64_t host_rip, bool exact) {
     std::lock_guard<std::mutex> lk(g_byhost_lock);
-    size_t n = g_fn_count.load(std::memory_order_relaxed);
-    if (g_byhost.built_for != n) {
+    const size_t n = g_fn_count.load(std::memory_order_acquire);
+    const uint32_t epoch = g_fn_epoch.load(std::memory_order_acquire);
+    if (g_byhost.built_for != n || g_byhost.epoch != epoch) {
         g_byhost.v.clear();
         Table* t = g_table.load(std::memory_order_acquire);
         if (t)
@@ -245,12 +247,13 @@ uint64_t guest_function_of(uint64_t host_rip) {
             }
         std::sort(g_byhost.v.begin(), g_byhost.v.end());
         g_byhost.built_for = n;
+        g_byhost.epoch = epoch;
     }
     auto& v = g_byhost.v;
     auto it = std::upper_bound(v.begin(), v.end(), std::make_pair(host_rip, ~uint64_t(0)));
     if (it == v.begin()) return 0;
     --it;
-    if (host_rip - it->first > 0x400000) return 0;
+    if (host_rip - it->first > (exact ? 0 : 0x400000)) return 0;
     return it->second;
 }
 

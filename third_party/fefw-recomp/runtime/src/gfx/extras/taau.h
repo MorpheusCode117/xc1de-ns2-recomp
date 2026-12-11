@@ -20,7 +20,7 @@ class Device;
 namespace nxrt::extras {
 
 // One frame. The input views are read with texelFetch in the layouts given; the history images are rgba16f of size `out`, in GENERAL layout
-// (history_in is read filtered, history_out written: rgb linear colour, a the accumulated weight). Coordinates are image texels.
+// (history_in is read filtered, history_out written: rgb linear colour, a 1 + the accumulated weight: the history is blitted into the game's RGBA8 output, where that clamps to an opaque alpha). Coordinates are image texels.
 struct TaauFrame {
     VkImageView color = VK_NULL_HANDLE, depth = VK_NULL_HANDLE, motion = VK_NULL_HANDLE, mask = VK_NULL_HANDLE;   // mask: optional
     VkImageLayout color_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,

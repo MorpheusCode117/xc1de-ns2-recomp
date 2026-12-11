@@ -10,6 +10,7 @@
 // neither the names nor the numbers carry is the c[0] offset a storage buffer's address was loaded from; that comes
 // from the harness's results.tsv (apply_harness).
 #include "nvn_shaders.h"
+#include "nvn_core.h"
 
 #include <windows.h>
 
@@ -21,6 +22,7 @@
 #include <fstream>
 #include <mutex>
 #include <sstream>
+#include <thread>
 #include <unordered_set>
 
 #include <nxrt/ftrace.h>
@@ -1578,14 +1580,97 @@ const ShaderInfo* ShaderCache::load(const std::string& hash, const uint8_t* code
     };
     NXFT("shader.load");
     std::unique_ptr<Preloaded> pre = take_preloaded(hash);   // waits for a worker that is reading this file: one read, not two
+    std::string repaired_record;   // the resource record of the shipped sibling, when a zeroed byte was put back (below)
     std::vector<uint32_t> words;
     if (pre) {
         words = std::move(pre->words);
     } else {
         std::string bytes;
         if (!read_spv(hash, bytes) || bytes.empty() || bytes.size() % 4) {
-            dump_missing_block(hash, code, control, code_size);
-            return miss("no usable " + dir_ + "/" + hash + ".spv");
+            // A block the cache has no entry for is, in every case measured (13 of 13, XC1 DE), a shipped block with ONE instruction
+            // word whose first byte reads 0 (always at a 0x100-aligned offset: an FFMA 0x23 / FMUL 0x20 / BRA 0x47 opcode byte, or the
+            // header word): its hash differs, and the translator chokes on the zeroed opcode. Put each candidate byte back and look the
+            // hash up: a hit is the shipped block, whose SPIR-V and resource record are used (the draws come back instead of being skipped).
+            std::string sib;
+            uint32_t sib_off = 0;
+            std::string sib_record;
+            bool have_sib = false;
+            if (code_size >= 16 && code_size <= (1u << 20)) {
+                std::vector<uint8_t> buf(code, code + code_size);
+                for (uint32_t o = 0; o < code_size && !have_sib; o += 0x100) {
+                    if (buf[o] != 0) continue;
+                    for (int v = 1; v < 256 && !have_sib; ++v) {
+                        buf[o] = static_cast<uint8_t>(v);
+                        std::string h2 = shader_hash(buf.data(), code_size);
+                        std::lock_guard lk(lock_);
+                        if (auto ln = lines_.find(h2); ln != lines_.end()) {
+                            sib = std::move(h2);
+                            sib_off = o;
+                            if (resources_col_ >= 0)
+                                sib_record = column_text(std::string_view(results_.data() + ln->second.first, ln->second.second), resources_col_);
+                            have_sib = true;
+                        }
+                    }
+                    buf[o] = 0;
+                }
+            }
+            std::string sib_bytes;
+            if (have_sib && read_spv(sib, sib_bytes) && !sib_bytes.empty() && !(sib_bytes.size() % 4)) {
+                NXLOG_W("nvn", "shader %s (code %#x bytes): byte +%#x reads 0; using the SPIR-V of the shipped block %s", hash.c_str(), code_size, sib_off,
+                        sib.c_str());
+                // Diagnostic: where is the zeroed byte, and does it stay zero? (race with a writer / a page or chunk boundary / the game itself)
+                NXLOG_W("nvn", "shader %s: block at %p (page offset %#x), zeroed byte at %p (page offset %#x, offset in block %#x), word %02x%02x%02x%02x...", hash.c_str(),
+                        (const void*)code, (unsigned)(reinterpret_cast<uintptr_t>(code) & 0xfff), (const void*)(code + sib_off),
+                        (unsigned)(reinterpret_cast<uintptr_t>(code + sib_off) & 0xfff), sib_off, code[sib_off + 3], code[sib_off + 2], code[sib_off + 1],
+                        code[sib_off]);
+                {
+                    // what the OS says about the pages around the zeroed byte (protection, section view or private, size of the run)
+                    const uintptr_t za = reinterpret_cast<uintptr_t>(code + sib_off);
+                    for (int side = 0; side < 2; ++side) {
+                        MEMORY_BASIC_INFORMATION mbi{};
+                        const uintptr_t q = side ? za : (za > 0x1000 ? za - 1 : za);
+                        if (VirtualQuery(reinterpret_cast<const void*>(q), &mbi, sizeof mbi))
+                            NXLOG_W("nvn", "shader %s: %s page: base %p alloc %p state %lx protect %lx (alloc %lx) type %lx, run of %llu KiB", hash.c_str(),
+                                    side ? "zeroed" : "previous", mbi.BaseAddress, mbi.AllocationBase, (unsigned long)mbi.State, (unsigned long)mbi.Protect,
+                                    (unsigned long)mbi.AllocationProtect, (unsigned long)mbi.Type, (unsigned long long)(mbi.RegionSize >> 10));
+                    }
+                    const PoolHit ph = pool_lookup(reinterpret_cast<uint64_t>(code));
+                    if (ph.pool)
+                        NXLOG_W("nvn", "shader %s: in pool %p (flags %#x, size %llu KiB, shader_code %d, virtual %d), block at pool offset %#llx", hash.c_str(),
+                                (const void*)ph.pool, (unsigned)ph.pool->flags, (unsigned long long)(ph.pool->size >> 10), ph.pool->is_shader_code ? 1 : 0,
+                                ph.pool->is_virtual ? 1 : 0, (unsigned long long)ph.offset);
+                    else
+                        NXLOG_W("nvn", "shader %s: the block is in no NVN pool", hash.c_str());
+                }
+                std::thread([addr = reinterpret_cast<uintptr_t>(code), code_size, hash, sib, sib_off, snap = std::vector<uint8_t>(code, code + code_size)]() {
+                    for (int step = 0; step < 3; ++step) {
+                        Sleep(step == 0 ? 500 : step == 1 ? 2500 : 20000);
+                        std::vector<uint8_t> now(code_size);
+                        SIZE_T got = 0;
+                        if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(addr), now.data(), code_size, &got) || got != code_size) {
+                            NXLOG_W("nvn", "shader %s: +%.1f s: the block at %#llx can no longer be read (%zu of %u bytes)", hash.c_str(),
+                                    step == 0 ? 0.5 : step == 1 ? 3.0 : 23.0, (unsigned long long)addr, (size_t)got, code_size);
+                            return;
+                        }
+                        size_t diffs = 0, first = 0;
+                        for (size_t i = 0; i < code_size; ++i)
+                            if (now[i] != snap[i]) {
+                                if (!diffs) first = i;
+                                ++diffs;
+                            }
+                        std::string h = shader_hash(now.data(), code_size);
+                        NXLOG_W("nvn", "shader %s: +%.1f s: %zu byte(s) changed since the first read (first at +%#zx, now %02x), byte +%#x reads %02x, block hash now %s%s",
+                                hash.c_str(), step == 0 ? 0.5 : step == 1 ? 3.0 : 23.0, diffs, first, diffs ? now[first] : 0, sib_off, now[sib_off], h.c_str(),
+                                h == sib ? " = the shipped block" : "");
+                    }
+                }).detach();
+                bytes = std::move(sib_bytes);
+                repaired_record = std::move(sib_record);
+                record_ptr = repaired_record.empty() ? nullptr : &repaired_record;
+            } else {
+                dump_missing_block(hash, code, control, code_size);
+                return miss("no usable " + dir_ + "/" + hash + ".spv");
+            }
         }
         words.resize(bytes.size() / 4);
         std::memcpy(words.data(), bytes.data(), bytes.size());

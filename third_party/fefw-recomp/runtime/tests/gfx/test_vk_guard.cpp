@@ -61,3 +61,13 @@ NXTEST(guard_no_device_local_heap) {
 NXTEST(guard_gpu_bytes_is_zero_without_an_allocator) {
     CHECK_EQ(nxrt::gfx::vk_guard_gpu_bytes(), 0ull);   // no device in this group: the null allocator reads as 0
 }
+
+NXTEST(vma_adaptive_block_size_uses_inclusive_heap_thresholds) {
+    constexpr VkDeviceSize mib = 1ull << 20;
+    using nxrt::gfx::vma_adaptive_block_size;
+    CHECK_EQ(vma_adaptive_block_size(0), 0ull);
+    CHECK_EQ(vma_adaptive_block_size(4608 * mib), 32 * mib);
+    CHECK_EQ(vma_adaptive_block_size(4608 * mib + 1), 64 * mib);
+    CHECK_EQ(vma_adaptive_block_size(12800 * mib), 64 * mib);
+    CHECK_EQ(vma_adaptive_block_size(12800 * mib + 1), 128 * mib);
+}

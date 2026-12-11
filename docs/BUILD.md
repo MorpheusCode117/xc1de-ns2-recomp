@@ -81,6 +81,13 @@ crash report), `xc1de_boot.exe` (a stub linked by Zig against the lifted code), 
 DLLs the runtime imports. Zig must be on `PATH` or in `XC1DE_ZIG`. `xc1de_boot.exe` imports `xc1de_rt.dll`; both
 must sit together.
 
+For local A/B builds, `-RuntimeThinLto` enables ThinLTO and CX16 in the x64 Release DLL only (clang-cl and lld-link;
+CMake: `-DXC1DE_RUNTIME_THINLTO=ON`). The normal build leaves it off. Use a separate `-DllBuildDir` to keep both DLLs.
+Set `$env:XC1DE_ZIG_LEAN = '1'` before either the release build or packaged setup to compile lifted C++ with
+`-g0 -fomit-frame-pointer`. This keeps Windows unwind information and does not change the CPU variant or the lifter.
+Unset the variable to switch back. The two modes do not share objects or precompiled headers; packaged setup also
+relinks the boot executable when the mode changes.
+
 `tools\build\build-boot.ps1` links a single monolithic exe instead. It is for diagnostics only; nothing ships it.
 
 ### 4.3 Shaders

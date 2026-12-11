@@ -69,19 +69,20 @@ struct Job {
     std::shared_ptr<PipeUpgrade> up;        // a draw linked the key from parts meanwhile: the whole pipeline goes here and replaces that one
 };
 
-std::mutex g_mu;
-std::condition_variable g_cv;
+// Workers and their guarded state survive CRT teardown; explicit shutdown still joins them.
+std::mutex& g_mu = *new std::mutex;
+std::condition_variable& g_cv = *new std::condition_variable;
 bool g_inited = false, g_enabled = true, g_stop = false;
-std::string g_path;
-std::vector<Rec> g_recs;
-std::vector<std::shared_ptr<Job>> g_rec_jobs;                // by index in g_recs (null: recorded this session, built at its draw)
+std::string& g_path = *new std::string;
+auto& g_recs = *new std::vector<Rec>;
+auto& g_rec_jobs = *new std::vector<std::shared_ptr<Job>>;   // by index in g_recs (null: recorded this session, built at its draw)
 // Programs of one stage each (Pokopia binds a vertex program and a fragment program separately): a record is found by any of its stages.
-std::unordered_multimap<uint64_t, size_t> g_by_any;          // any stage's hash -> index in g_recs
-std::unordered_set<uint64_t> g_digests;                      // recorded keys
-std::deque<std::shared_ptr<Job>> g_queue;                    // a job can sit in it twice (moved ahead): the second visit skips it
-std::unordered_map<uint64_t, std::vector<std::shared_ptr<Job>>> g_jobs;   // by digest; a job leaves when a draw takes it or takes it over
-std::vector<std::thread> g_workers;
-std::thread g_saver;
+auto& g_by_any = *new std::unordered_multimap<uint64_t, size_t>;   // any stage's hash -> index in g_recs
+auto& g_digests = *new std::unordered_set<uint64_t>;              // recorded keys
+auto& g_queue = *new std::deque<std::shared_ptr<Job>>;            // duplicate queue entries are skipped
+auto& g_jobs = *new std::unordered_map<uint64_t, std::vector<std::shared_ptr<Job>>>;
+auto& g_workers = *new std::vector<std::thread>;
+std::thread& g_saver = *new std::thread;
 PrewarmStats g_stats;
 
 uint64_t parse_hash(const std::string& hex) {

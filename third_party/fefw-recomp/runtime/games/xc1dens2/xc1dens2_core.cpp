@@ -11,16 +11,16 @@ namespace {
 
 // Read from the dump's main.npdm (1476 bytes): process "Application", main thread stack 0x100000 (1 MiB, at 0x1C),
 // main thread priority 0x2C = 44 on core 0, SystemResourceSize 0 (so the SDK takes the non-VAMM path: heap section).
-// Save sizes are placeholders until control.nacp is dumped; the boot log shows what the game asks for.
+// Save sizes: XC:DE NS2 v2.0.0 control.nacp values documented by Duck912/xcde-ns2-recomp.
 void title_defaults(services::TitleProfile& p) {
     p.program_id = data_info().program_id;
     p.name = data_info().title;
     p.display_version = data_info().version;
     p.supported_languages = data_info().languages;
-    p.account_save_size = 0x4000000;
-    p.account_save_journal = 0x4000000;
-    p.device_save_size = 0x4000000;
-    p.device_save_journal = 0x4000000;
+    p.account_save_size = 0xC14000;
+    p.account_save_journal = 0xC14000;
+    p.device_save_size = 0;
+    p.device_save_journal = 0;
     p.main_thread_stack = 0x100000;
     p.main_thread_priority = 44;
     p.main_thread_core = 0;

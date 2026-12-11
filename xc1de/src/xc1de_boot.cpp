@@ -1697,12 +1697,15 @@ static Xc1deRenderIntent resolve_xc1de_render_intent() {
 }
 
 // The dynamic-resolution lock: when native_res is off, any render quality but the console's implies it; otherwise [upscale] lock_render_size decides.
+// NOTE: the hooks that use this (main+0x844120, from another binary) are NOT armed in XC1 DE NS2 (see sites-main.txt), so on its own this
+// pins nothing here. The lock that works is the runtime's: ladder_lock_active() in nvn_gpu_texture.cpp scales the lower rungs' targets up
+// to the top rung. Keep the two defaults and rules the same.
 static bool xc1de_lock_render_size() {
     static const bool on = [] {
         if (resolve_xc1de_render_intent().mode > 0) return false;
         const nxrt::RenderQualityMode* m = nxrt::render_quality_mode(nxrt::config_get_str("upscale", "render_quality", "").c_str());
-        if (m && m->share > 0.0) return true;
-        return nxrt::config_get_bool("upscale", "lock_render_size", false);
+        if (m) return m->share > 0.0;
+        return nxrt::config_get_bool("upscale", "lock_render_size", true);
     }();
     return on;
 }

@@ -16,6 +16,7 @@
 #include "extras/framegen.h"
 #include "extras/temporal.h"   // temporal_ffx_available(): the upscaler half of the same SDK release
 #include "nxrt/config.h"
+#include "nxrt/diag.h"
 #include "nxrt/gfx.h"
 #include "nxrt/log.h"
 
@@ -402,6 +403,7 @@ bool ensure_fg_context(const FfxFgFrame& fr) {
     const bool fits = f.fg_ctx && f.fg_display.width == fr.bb.width && f.fg_display.height == fr.bb.height && fr.render.width <= f.fg_max.width &&
                       fr.render.height <= f.fg_max.height && f.fg_inverted == fr.depth_inverted;
     if (fits) return true;
+    const WatchdogLongOp long_op;
     if (f.fg_ctx) f.destroy(&f.fg_ctx, nullptr);
     f.fg_ctx = nullptr;
     ffxCreateBackendVKDesc be = {};

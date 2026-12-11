@@ -82,6 +82,17 @@ target_compile_definitions(xc1de_rt PRIVATE XC1DE_RT_DLL=1 XC1DE_MODULES_7=1 XC1
 target_link_libraries(xc1de_rt PRIVATE
     nxrt_game_xc1dens2_core nxrt_gfx nxrt
     kernel32 user32 gdi32 winmm imm32 ole32 oleaut32 version uuid advapi32 setupapi shell32 dinput8 psapi)
+option(XC1DE_RUNTIME_THINLTO "Enable ThinLTO and CX16 in the x64 Release runtime" OFF)
+if(XC1DE_RUNTIME_THINLTO)
+    get_filename_component(_linker "${CMAKE_LINKER}" NAME_WE)
+    if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR NOT CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC"
+       OR NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64" OR NOT _linker STREQUAL "lld-link")
+        message(FATAL_ERROR "XC1DE_RUNTIME_THINLTO requires x64 clang-cl and lld-link")
+    endif()
+    foreach(_target nxrt nxrt_gfx nxrt_game_xc1dens2_core xc1de_rt)
+        target_compile_options(${_target} PRIVATE "$<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:CXX>>:/clang:-flto=thin;/clang:-mcx16>")
+    endforeach()
+endif()
 # No /DEBUG: a release DLL should not carry a PDB path. /HIGHENTROPYVA:NO keeps the guest ranges at 0x71_0000_0000
 # free, which is what the runtime needs to map the game's address space.
 target_link_options(xc1de_rt PRIVATE /HIGHENTROPYVA:NO /DEBUG "/PDB:${CMAKE_CURRENT_BINARY_DIR}/xc1de_rt.pdb" "/MAP:${CMAKE_CURRENT_BINARY_DIR}/xc1de_rt.map")

@@ -18,6 +18,7 @@ param(
     [switch]$SkipExe,
     [switch]$SkipHarness,
     [switch]$SkipPython,
+    [switch]$RuntimeThinLto,
     [ValidateSet('auto', 'fma', 'compat')][string]$Cpu = 'auto'
 )
 $ErrorActionPreference = 'Stop'
@@ -51,7 +52,9 @@ if (-not $Zig) {
     }
 }
 if (-not $Zig -or -not (Test-Path $Zig)) { throw 'no zig.exe: pass -Zig, set $env:XC1DE_ZIG, or put it on PATH' }
-Write-Host ("zig: {0} ({1})" -f $Zig, (& $Zig version))
+$zigVersion = & $Zig version
+if ($LASTEXITCODE -ne 0 -or -not $zigVersion) { throw 'could not read the Zig version' }
+Write-Host ("zig: {0} ({1})" -f $Zig, $zigVersion)
 
 $modules = @('main', 'sdk', 'subsdk0', 'subsdk1', 'subsdk2', 'subsdk3', 'rtld')
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
@@ -80,6 +83,7 @@ if (-not $SkipDll) {
     $t = [Diagnostics.Stopwatch]::StartNew()
     $cfg = @('-S', (Join-Path $root 'release'), '-B', $DllBuildDir, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
              '-DCMAKE_C_COMPILER=clang-cl', '-DCMAKE_CXX_COMPILER=clang-cl', "-DXC1DE_BUILD_STAMP=$stamp")
+    $cfg += "-DXC1DE_RUNTIME_THINLTO=$(if ($RuntimeThinLto) { 'ON' } else { 'OFF' })"
     # Reuse the runtime's fetched third-party sources instead of downloading them again.
     # Deliberately silent build (no libvorbis): set NXRT_ALLOW_NO_VORBIS=1 in the environment. Movie audio is missing then.
     if ($env:NXRT_ALLOW_NO_VORBIS) { $cfg += '-DNXRT_ALLOW_NO_VORBIS=ON' }
@@ -221,14 +225,22 @@ Write-Host ("cpu: {0} (-mcpu={1}){2}" -f $Cpu, $variants[$Cpu].mcpu,
 $flags = @('-target', 'x86_64-windows-gnu', "-mcpu=$($variants[$Cpu].mcpu)", '-std=c++20', '-O1', '-w',
            '-fno-exceptions', '-fno-rtti', '-fno-strict-aliasing', '-ffp-contract=off', '-fno-math-errno',
            '-fno-threadsafe-statics', '-DNX_INLINE_INDIRECT')
+if ($env:XC1DE_ZIG_LEAN -eq '1') {
+    $flags += '-g0', '-fomit-frame-pointer'
+    Write-Host 'zig: lean lifted code'
+}
+$cacheInputs = @($zigVersion, (Resolve-Path -LiteralPath $LiftDir).Path) + $flags
+$cacheKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($cacheInputs -join "`n")))
+$objRoot = Join-Path $objRoot $cacheKey.Substring(0, 16)
 $todo = @()
-foreach ($m in $modules) {
+$objs = foreach ($m in $modules) {
     $dir = Join-Path $LiftDir $m
     if (-not (Test-Path $dir)) { throw "no lifted sources for $m in $dir (run tools\build\build.ps1 first)" }
     $od = Join-Path $objRoot $m
     New-Item -ItemType Directory -Force -Path $od | Out-Null
     foreach ($s in Get-ChildItem $dir -Filter '*.cpp') {
         $o = Join-Path $od ($s.BaseName + '.o')
+        $o
         if ((Test-Path $o) -and ((Get-Item $o).LastWriteTime -gt $s.LastWriteTime)) { continue }
         $todo += [pscustomobject]@{ Src = $s.FullName; Obj = $o; Dir = $dir }
     }
@@ -252,7 +264,6 @@ if ($todo.Count) {
 }
 
 # ---- 3. link the exe: the stub + every lifted object + the DLL's import library ---------------------------
-$objs = Get-ChildItem $objRoot -Recurse -Filter '*.o' | ForEach-Object { $_.FullName }
 $exe = Join-Path $OutDir 'xc1de_boot.exe'
 # 537 object paths are about 40 kB, past the 32,767-character limit on a Windows command line, so they go in a
 # response file (zig expands @file) and everything else stays on the command line.

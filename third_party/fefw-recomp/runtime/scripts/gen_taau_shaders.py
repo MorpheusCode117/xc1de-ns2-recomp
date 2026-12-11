@@ -35,7 +35,8 @@ vec3 safe_color(vec3 c) { return clamp(mix(c, vec3(0.0), isnan(c)), vec3(0.0), v
 
 # Temporal upscale of one frame. The input is jittered: the centre of texel t of the colour region shows the scene at t + 0.5 - jitter
 # (texels, +y down). Motion vectors give the previous position minus the current one; times mv_scale (plus mv_offset) they are in output UV
-# units. The history keeps linear colour and, in alpha, the sample weight it has accumulated (at most max_weight).
+# units. The history keeps linear colour and, in alpha, 1 + the sample weight it has accumulated (at most max_weight): the history is blitted as it is
+# into the game's RGBA8 output, which the game composites with SRC_ALPHA, so its alpha must clamp to 1 (the weight alone is often below 1).
 TAAU = r"""
 #version 450
 layout(local_size_x = 8, local_size_y = 8) in;
@@ -168,12 +169,12 @@ void main() {
         vec3 hy = ycocg(tonemap(history(puv), k));
         vec3 cy = clip_box(lo, hi, hy);
         hist = rgb(cy);
-        hw = textureLod(u_hist, puv, 0.0).a * clamp(1.0 - 4.0 * length(cy - hy), 0.0, 1.0);
+        hw = max(textureLod(u_hist, puv, 0.0).a - 1.0, 0.0) * clamp(1.0 - 4.0 * length(cy - hy), 0.0, 1.0);
     }
     if ((pc.flags & kMask) != 0u) hw *= 1.0 - clamp(texelFetch(u_mask, aux(pc.mask_base, pc.mask_ratio, region(ic)), 0).r, 0.0, 1.0);
     float total = min(hw + wmax, pc.max_weight);
     float a = total > 1e-6 ? clamp(wmax / total, 0.0, 1.0) : 1.0;
-    imageStore(o_hist, o, vec4(untonemap(mix(hist, cur, a), k), total));
+    imageStore(o_hist, o, vec4(untonemap(mix(hist, cur, a), k), total + 1.0));   // alpha = 1 + weight: the blit to the RGBA8 game target clamps it to 1 (a weight below 1 made the picture see-through)
 }
 """
 

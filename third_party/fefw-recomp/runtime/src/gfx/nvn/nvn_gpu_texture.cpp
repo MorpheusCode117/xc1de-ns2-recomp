@@ -819,10 +819,40 @@ float output_scale_now() {
 // maps, LUTs). Everything else, and every texture first used another way, keeps the NVN size.
 }  // namespace
 
+// The width of the top rung a dynamic-resolution rung belongs to: 1280 for a 3D set (G-buffer, depth, ...), 640 for its half-size
+// companions (effect masks); 0 for any other size. Only sizes no other target has are listed: 960x540 is both the lowest rung and the
+// 1080p half-resolution path, so it is left to the rules below. XC1DE NS2's rungs are 95 %, 87.5 % and 80 % of 1280x720.
+static int ladder_rung_top_width(int w, int h) {
+    static const int kRungs[][2] = {{1216, 684}, {1120, 632}, {1024, 576}};
+    for (const auto& r : kRungs) {
+        if (w == r[0] && h == r[1]) return 1280;
+        if (w == r[0] / 2 && h == r[1] / 2) return 640;
+    }
+    return 0;
+}
+
+static float align_scene_scale(int w, int h, float scale) {
+    const long width = std::lround(w * scale), height = std::lround(h * scale);
+    // Don't grow the upscaler input beyond its existing size, especially in native modes.
+    for (double aw = width - width % 4; aw >= width - 4; aw -= 4) {
+        const double ah = 4 * std::round(aw * h / w / 4);
+        if (ah > height || ah < height - 4) continue;
+        // One scale must round to both grid points without rounding full and half sizes differently.
+        const double lo = std::max((aw - 0.49) / w, (ah - 0.49) / h);
+        const double hi = std::min((aw + 0.49) / w, (ah + 0.49) / h);
+        if (lo <= hi) return static_cast<float>(std::clamp(static_cast<double>(scale), lo, hi));
+    }
+    return scale;
+}
+
 float compute_attachment_scale(int w, int h, int target, int flags, bool compressed, int block_w, int block_h,
-                               float scene, float out, int out_min, int min_w, bool quality_set, int quality_out_h) {
-    if (scene == 1.0f && out == 1.0f && !quality_set) return 1.0f;
+                               float scene, float out, int out_min, int min_w, bool quality_set, int quality_out_h,
+                               bool lock_ladder, bool align_scene) {
+    const int rung_top = lock_ladder ? ladder_rung_top_width(w, h) : 0;
+    if (scene == 1.0f && out == 1.0f && !quality_set && !rung_top) return 1.0f;
     float sc = w >= out_min ? out : scene;
+    // A lower rung is drawn at the size of the top one, so DLSS / FSR see the same input whatever the game's dynamic resolution does.
+    if (rung_top) sc = scene * static_cast<float>(rung_top) / static_cast<float>(w);
     // Output-side derivative targets (e.g. XC1DE's 1536x864 = 0.8 * 1080p) must not inherit `scene` (which assumes 720p base),
     // otherwise 4K native scales 1536x864 -> 4608x2592 and 1440p native scales it -> 3072x1728.
     if (w > 1280 && w < out_min && h > 720) sc = std::min(sc, out);
@@ -855,6 +885,12 @@ float compute_attachment_scale(int w, int h, int target, int flags, bool compres
     // 683x341) leaves the rightmost column (x=682, u=1.0) unwritten [0,0,0], turning NdotL==1.0 character highlights
     // into pitch-black ovals/slits (issue #115).
     if ((w & (w - 1)) == 0 && (h & (h - 1)) == 0) return 1.0f;
+    if (align_scene && lock_ladder && (rung_top || (w == 1280 && h == 720) || (w == 640 && h == 360))) {
+        const bool half = rung_top == 640 || w == 640;
+        const int full_w = half ? w * 2 : w;
+        if (full_w < out_min && full_w / 2 >= min_w)
+            return align_scene_scale(full_w, half ? h * 2 : h, sc);
+    }
     return sc;
 }
 
@@ -872,7 +908,7 @@ float attachment_scale(const Texture& t) {
     const int blk_w = t.fmt ? t.fmt->block_w : 1;
     const int blk_h = t.fmt ? t.fmt->block_h : 1;
     return compute_attachment_scale(b.width, b.height, b.target, b.flags, compressed, blk_w, blk_h,
-                                    scene, out, out_min, min_w, qs.set, qs.out_h);
+                                    scene, out, out_min, min_w, qs.set, qs.out_h, ladder_lock_active(), scene_alignment_active());
 }
 
 // ---- barriers and copies ----------------------------------------------------------------------------------------------------
@@ -1578,9 +1614,30 @@ TexGpu* tex_gpu_attachment(Texture* t) {
 TexGpu* tex_gpu_scaled(Texture* t, float scale) { return tex_or_null(t, scale); }
 
 // Not 1 while any target scales (the scene set or, with [gfx] output_scale, only the output side): the callers ask "is scaling on".
+bool ladder_lock_active() {
+    static const bool on = [] {
+        if (nxrt::gfx::tuning().game_handles_render_quality.load(std::memory_order_relaxed)) return false;   // native_res: the game module sizes the 3D pass
+        const nxrt::RenderQualityMode* m = nxrt::render_quality_mode(nxrt::config_get_str("upscale", "render_quality", "").c_str());
+        const bool lock = m ? m->share > 0.0 : nxrt::config_get_bool("upscale", "lock_render_size", true);   // "console" is the dynamic resolution on purpose
+        NXLOG_I(kTag, "dynamic-resolution lock %s (%s)", lock ? "on" : "off", m ? "[upscale] render_quality" : "[upscale] lock_render_size");
+        return lock;
+    }();
+    return on;
+}
+
+bool scene_alignment_active() {
+    static const bool on = config_get_bool("upscale", "align_scene", false);
+    return on;
+}
+
+// Not 1 while any target scales. The ladder lock scales the lower rungs even when the scene and output scales are 1, and the callers
+// only ask "is scaling on", so that case answers with a value just off 1.
 float render_scale() {
     const float s = render_scale_now();
-    return s != 1.0f ? s : output_scale_now();
+    if (s != 1.0f) return s;
+    const float o = output_scale_now();
+    if (o != 1.0f) return o;
+    return ladder_lock_active() ? 1.0001f : 1.0f;
 }
 
 float render_scale_live() { return render_scale_now(); }

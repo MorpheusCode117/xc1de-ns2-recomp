@@ -112,6 +112,27 @@ NXTEST(chunk_unviewed_auto_enables_for_nvidia_and_mirror_capture) {
     CHECK(gpu::pool_chunk_unviewed_auto(0x8086, true));
 }
 
+NXTEST(host_import_uses_compatible_types_and_preserves_the_default_order) {
+    constexpr auto host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    constexpr auto cached = host | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+    VkPhysicalDeviceMemoryProperties mp{};
+    mp.memoryTypeCount = 6;
+    mp.memoryTypes[0].propertyFlags = cached | VK_MEMORY_PROPERTY_PROTECTED_BIT;
+    mp.memoryTypes[1].propertyFlags = host;
+    mp.memoryTypes[2].propertyFlags = cached | VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD;
+    mp.memoryTypes[3].propertyFlags = cached;
+    mp.memoryTypes[4].propertyFlags = cached | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    mp.memoryTypes[5].propertyFlags = cached | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_DEVICE_UNCACHED_BIT_AMD;
+    CHECK_EQ(gpu::pool_host_memory_type(mp, 0x3f, 0x3f, false, false), 1);
+    CHECK_EQ(gpu::pool_host_memory_type(mp, 0x3f, 0x3d, false, false), 3);
+    CHECK_EQ(gpu::pool_host_memory_type(mp, 0x3d, 0x3f, false, false), 3);
+    CHECK_EQ(gpu::pool_host_memory_type(mp, 0x3f, 0x3f, true, false), 3);
+    CHECK_EQ(gpu::pool_host_memory_type(mp, 0x3f, 0x3f, true, true), 4);
+    CHECK_EQ(gpu::pool_host_memory_type(mp, 0x3f, 0x2a, true, true), 3);
+    CHECK_EQ(gpu::pool_host_memory_type(mp, 0x3f, 0x02, true, true), 1);
+    CHECK_EQ(gpu::pool_host_memory_type(mp, 0x3f, 0x05, true, true), -1);
+}
+
 NXTEST(span_overlap_guard_blocks_amd_when_chunk_imported) {
     const std::vector<bool> imported = {true, false, false, true};
     auto has_chunk = [&](size_t k) { return k < imported.size() && imported[k]; };

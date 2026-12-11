@@ -159,6 +159,15 @@ NXTEST(dispatch_cache_colliding_addresses) {
     CHECK_EQ(g_b_calls.load(), 6);
 }
 
+namespace {
+std::atomic<bool> g_sample_stop{false};
+
+__declspec(noinline) void sample_guest_spin(::Ctx*) {
+    volatile uint64_t x = 0;
+    while (!g_sample_stop) x += 1;
+}
+}  // namespace
+
 NXTEST(sampling_profiler_writes_folded_stacks) {
     char tmp[MAX_PATH];
     GetTempPathA(sizeof tmp, tmp);
@@ -166,12 +175,16 @@ NXTEST(sampling_profiler_writes_folded_stacks) {
     std::remove(path.c_str());
     nxrt::config_set("prof", "sample_hz", "200");
     nxrt::config_set("prof", "sample_out", path.c_str());
-    std::atomic<bool> stop{false}, up{false};
+    nxrt::fn_register(0x7123471240ull, &sample_guest_spin);
+    const auto host = reinterpret_cast<uint64_t>(&sample_guest_spin);
+    CHECK_EQ(nxrt::guest_function_of(host, true), 0x7123471240ull);
+    CHECK_EQ(nxrt::guest_function_of(host + 1, true), 0ull);
+    g_sample_stop = false;
+    std::atomic<bool> up{false};
     std::thread worker([&] {
         nxrt::diag_register_thread("soak-test-spin", nullptr);
         up = true;
-        volatile uint64_t x = 0;
-        while (!stop) x += 1;                         // running user code: its samples are not [wait]
+        sample_guest_spin(nullptr);
         nxrt::diag_unregister_thread();
     });
     while (!up) std::this_thread::yield();
@@ -179,22 +192,24 @@ NXTEST(sampling_profiler_writes_folded_stacks) {
     nxrt::prof_sampler_start();
     std::this_thread::sleep_for(std::chrono::milliseconds(700));
     nxrt::prof_sampler_stop();
-    stop = true;
+    g_sample_stop = true;
     worker.join();
     nxrt::config_set("prof", "sample_hz", "0");
     std::ifstream f(path);
     std::string line;
-    int running = 0, all = 0;
+    int running = 0, all = 0, named = 0;
     while (std::getline(f, line)) {
         if (line.empty() || line[0] == '#') continue;
         if (line.compare(0, 8, "scene-x;") != 0 || line.find(";soak-test-spin;") == std::string::npos) continue;
         all++;
         if (line.find(";[wait] ") == std::string::npos) running++;
+        if (line.find(";f_7123471240 ") != std::string::npos) named++;
     }
     f.close();
     std::remove(path.c_str());
     CHECK(all >= 1);
     CHECK(running >= 1);
+    CHECK(named >= 1);
 }
 
 NXTEST(dispatch_guest_call_to_zero_traps) {

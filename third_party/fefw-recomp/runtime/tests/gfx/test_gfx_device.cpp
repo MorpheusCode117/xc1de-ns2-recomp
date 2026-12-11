@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "nxrt/gfx.h"
+#include "extras/temporal.h"
 #include "nxrt/log.h"
 #include "test_framework.h"
 NXTEST_GROUP(gfx_device)
@@ -88,6 +89,28 @@ NXTEST(default_device_is_the_discrete_gpu) {
     CHECK_EQ(dev->gpu().type, 2);
     CHECK(dev->gpu_override_matched());
     CHECK_EQ(std::string(dev->properties().deviceName), dev->gpu().name);
+}
+
+NXTEST(dlss_request_does_not_interpose_on_the_integrated_gpu) {
+    {
+        auto probe = make_device();
+        REQUIRE(probe != nullptr);
+        if (!has_type(*probe, 1)) {
+            nxtest::skip("requires an integrated GPU");
+            return;
+        }
+    }
+    EnvOverride requested("NXRT_DLSS_UPSCALER", "dlss");
+    CHECK(nxrt::extras::streamline_requested());
+    auto dev = make_device("integrated");
+    REQUIRE(dev != nullptr);
+    if (dev->properties().vendorID == 0x10deu) {
+        nxtest::skip("requires a non-NVIDIA integrated GPU");
+        return;
+    }
+    CHECK(!nxrt::extras::temporal_dlss_started());
+    CHECK(dev->submit_once([](VkCommandBuffer) {}));
+    CHECK_EQ(dev->validation_stats().errors, 0ull);
 }
 
 NXTEST(override_picks_the_integrated_gpu_and_the_scene_style_device_works_on_it) {

@@ -78,6 +78,10 @@ struct FireCapture {
     std::atomic<int> calls{0};
 };
 
+struct ConfigReset {
+    ~ConfigReset() { nxrt::config_clear(); }
+};
+
 void capture_fire(const char* dump, void* user) {
     auto* f = static_cast<FireCapture*>(user);
     std::lock_guard<std::mutex> g(f->m);
@@ -125,6 +129,8 @@ struct Worker {
 
 // Starts the watchdog with a 1 s threshold, a 50 ms poll and no ticks: it fires once and stays quiet.
 NXTEST(fires_once_on_freeze) {
+    ConfigReset reset;
+    nxrt::config_set("diag", "watchdog_boot_seconds", "1");
     const std::string rep = temp_file("fires");
     std::remove(rep.c_str());
     const uint32_t base = nxrt::watchdog_fire_count();
@@ -163,6 +169,78 @@ NXTEST(fires_once_on_freeze) {
     CHECK_MSG(read_file(rep) == text, "report file differs from the on_fire text");
     a.join();
     b.join();
+    std::remove(rep.c_str());
+}
+
+NXTEST(long_operations_extend_but_do_not_disable_the_watchdog) {
+    ConfigReset reset;
+    nxrt::config_set("diag", "watchdog_boot_seconds", "0.5");
+    nxrt::diag_frame_tick_nolisten();
+    nxrt::WatchdogOptions opt;
+    opt.seconds = 0.1;
+    opt.poll_ms = 10;
+    opt.report_path = "";
+    const uint32_t base = nxrt::watchdog_fire_count();
+    {
+        nxrt::WatchdogLongOp long_op;
+        nxrt::watchdog_start(opt);
+        std::this_thread::sleep_for(milliseconds(250));
+        CHECK_EQ(nxrt::watchdog_fire_count(), base);
+    }
+    CHECK(wait_for([&] { return nxrt::watchdog_fire_count() > base; }, 2000));
+    nxrt::watchdog_stop();
+}
+
+NXTEST(recovery_needs_sustained_frames_not_progress) {
+    const std::string rep = temp_file("recovery");
+    std::remove(rep.c_str());
+    nxrt::diag_frame_tick_nolisten();
+    nxrt::WatchdogOptions opt;
+    opt.seconds = 0.15;
+    opt.poll_ms = 10;
+    opt.report_path = rep.c_str();
+    const uint32_t base = nxrt::watchdog_fire_count();
+    nxrt::watchdog_start(opt);
+    CHECK(wait_for([&] { return nxrt::watchdog_fire_count() > base; }, 2000));
+    nxrt::diag_frame_tick_nolisten();
+    for (int i = 0; i < 15; ++i) {
+        nxrt::diag_progress();
+        std::this_thread::sleep_for(milliseconds(20));
+    }
+    CHECK(file_exists(rep));
+    for (int i = 0; i < 20; ++i) {
+        nxrt::diag_frame_tick_nolisten();
+        std::this_thread::sleep_for(milliseconds(20));
+    }
+    CHECK(!file_exists(rep));
+    nxrt::watchdog_stop();
+    std::remove(rep.c_str());
+}
+
+NXTEST(recovery_preserves_a_manually_requested_dump) {
+    const std::string rep = temp_file("manual_recovery");
+    const std::string request = exe_dir() + "\\dump_threads." + std::to_string(GetCurrentProcessId());
+    std::remove(rep.c_str());
+    nxrt::diag_frame_tick_nolisten();
+    nxrt::WatchdogOptions opt;
+    opt.seconds = 0.15;
+    opt.poll_ms = 10;
+    opt.report_path = rep.c_str();
+    const uint32_t base = nxrt::watchdog_fire_count();
+    nxrt::watchdog_start(opt);
+    CHECK(wait_for([&] { return nxrt::watchdog_fire_count() > base; }, 2000));
+    nxrt::diag_frame_tick_nolisten();
+    FILE* f = std::fopen(request.c_str(), "wb");
+    CHECK(f != nullptr);
+    if (f) std::fclose(f);
+    CHECK(wait_for([&] { return has(read_file(rep), "THREAD DUMP REQUESTED"); }, 1000));
+    for (int i = 0; i < 20; ++i) {
+        nxrt::diag_frame_tick_nolisten();
+        std::this_thread::sleep_for(milliseconds(20));
+    }
+    nxrt::watchdog_stop();
+    CHECK(has(read_file(rep), "THREAD DUMP REQUESTED"));
+    std::remove(request.c_str());
     std::remove(rep.c_str());
 }
 

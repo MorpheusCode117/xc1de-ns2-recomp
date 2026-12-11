@@ -127,6 +127,8 @@ uint64_t import_stride() {
 }
 uint64_t import_overlap() { return import_stride() / 4; }
 
+void destroy_chunk(PoolChunk& c);
+
 // Imports pool bytes [off, off + size) of g into c. False (c.failed) when it cannot.
 bool import_range(PoolGpu* g, PoolChunk& c, uint64_t off, uint64_t size, const char* what, size_t index, size_t count) {
     c.tried = true;
@@ -136,6 +138,13 @@ bool import_range(PoolGpu* g, PoolChunk& c, uint64_t off, uint64_t size, const c
     nxrt::HitchTimer ht(nxrt::kHpPoolImport);      // the hitch line: an import running beside a slow vkQueueSubmit2 shows here
     gfx::Device& dev = device();
     const uint64_t start = reinterpret_cast<uint64_t>(g->base) + off;
+    auto fail = [&] {
+        destroy_chunk(c);
+        c.off = off;
+        c.size = size;
+        c.tried = c.failed = true;
+        return false;
+    };
 
     // Import through a small private view of the same section pages when the range lies in the heap's primary view (see mem::heap_private_view).
     uint8_t* import_ptr = reinterpret_cast<uint8_t*>(start);
@@ -154,25 +163,58 @@ bool import_range(PoolGpu* g, PoolChunk& c, uint64_t off, uint64_t size, const c
     VkResult r;
     const auto tm0 = std::chrono::steady_clock::now();
     { NXFT("pool.hostprops"); r = vkGetMemoryHostPointerPropertiesEXT(dev.device(), VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, import_ptr, &hp); }
+    const auto tm_props = std::chrono::steady_clock::now();
     if (r != VK_SUCCESS || !hp.memoryTypeBits) {
         NXLOG_E(kTag, "vkGetMemoryHostPointerPropertiesEXT failed (%d) for %p (%s %zu of %zu)", static_cast<int>(r), reinterpret_cast<void*>(start), what, index, count);
-        c.failed = true;
-        return false;
+        return fail();
     }
-    uint32_t ty = 0;
-    while (!(hp.memoryTypeBits & (1u << ty))) ++ty;
+    VkExternalMemoryBufferCreateInfo ebi = {VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
+    ebi.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+    VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &ebi};
+    bci.size = size;
+    bci.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT |
+                (dev.features().transform_feedback ? VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT : 0u);
+    bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    VkBuffer buffer = VK_NULL_HANDLE;
+    r = vkCreateBuffer(dev.device(), &bci, nullptr, &buffer);
+    if (r != VK_SUCCESS) {
+        NXLOG_E(kTag, "creating buffer over pool %p %s %zu of %zu failed (%d)", static_cast<void*>(g->base), what, index, count, static_cast<int>(r));
+        return fail();
+    }
+    c.buffer = buffer;
+    vk_gauge_buffers().add(1);
+    VkMemoryRequirements req{};
+    vkGetBufferMemoryRequirements(dev.device(), c.buffer, &req);
+    if (req.size > size) {
+        NXLOG_E(kTag, "buffer over pool %p %s %zu of %zu needs 0x%llx bytes, only 0x%llx available",
+                static_cast<void*>(g->base), what, index, count,
+                static_cast<unsigned long long>(req.size), static_cast<unsigned long long>(size));
+        return fail();
+    }
+    VkPhysicalDeviceMemoryProperties mp{};
+    vkGetPhysicalDeviceMemoryProperties(dev.physical(), &mp);
+    static const bool prefer_cached = config_get_bool("nvn", "pool_prefer_cached", false);
+    const int ty = pool_host_memory_type(mp, hp.memoryTypeBits, req.memoryTypeBits, prefer_cached,
+                                         dev.properties().deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
+    if (ty < 0) {
+        NXLOG_E(kTag, "no compatible host memory type for pool %p %s %zu of %zu (pointer 0x%x, buffer 0x%x)",
+                static_cast<void*>(g->base), what, index, count, hp.memoryTypeBits, req.memoryTypeBits);
+        return fail();
+    }
     VkImportMemoryHostPointerInfoEXT imp = {VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT};
     imp.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
     imp.pHostPointer = import_ptr;
     VkMemoryAllocateInfo mai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &imp};
     mai.allocationSize = size;
-    mai.memoryTypeIndex = ty;
+    mai.memoryTypeIndex = static_cast<uint32_t>(ty);
     const auto tm1 = std::chrono::steady_clock::now();
-    { NXFT("pool.alloc"); r = vkAllocateMemory(dev.device(), &mai, nullptr, &c.mem); }
-    const auto tm2 = std::chrono::steady_clock::now();
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    { NXFT("pool.alloc"); r = vkAllocateMemory(dev.device(), &mai, nullptr, &memory); }
     if (r == VK_ERROR_INVALID_EXTERNAL_HANDLE && on_render_thread()) {
         flush_deferred_destroys();
-        { NXFT("pool.alloc"); r = vkAllocateMemory(dev.device(), &mai, nullptr, &c.mem); }
+        { NXFT("pool.alloc"); r = vkAllocateMemory(dev.device(), &mai, nullptr, &memory); }
         if (r == VK_SUCCESS) {
             NXLOG_I(kTag, "importing pool %p %s %zu of %zu succeeded after draining deferred destroys", static_cast<void*>(g->base), what, index, count);
         }
@@ -185,29 +227,16 @@ bool import_range(PoolGpu* g, PoolChunk& c, uint64_t off, uint64_t size, const c
             NXLOG_E(kTag, "importing pool %p %s %zu of %zu (offset 0x%llx, 0x%llx bytes) failed (%d)", static_cast<void*>(g->base), what, index, count,
                     static_cast<unsigned long long>(off), static_cast<unsigned long long>(size), static_cast<int>(r));
         }
-        c.mem = VK_NULL_HANDLE;
-        c.failed = true;
-        return false;
+        return fail();
     }
+    const auto tm2 = std::chrono::steady_clock::now();
+    c.mem = memory;
     vk_gauge_memory_allocs().add(1);
     vk_gauge_memory_bytes().add(static_cast<int64_t>(size));
-    VkExternalMemoryBufferCreateInfo ebi = {VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
-    ebi.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
-    VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &ebi};
-    bci.size = size;
-    bci.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
-                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
-                VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT |
-                (device().features().transform_feedback ? VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT : 0u);
-    bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    r = vkCreateBuffer(dev.device(), &bci, nullptr, &c.buffer);
-    if (r == VK_SUCCESS) vk_gauge_buffers().add(1);
-    else c.buffer = VK_NULL_HANDLE;
-    if (r == VK_SUCCESS) r = vkBindBufferMemory(dev.device(), c.buffer, c.mem, 0);
+    r = vkBindBufferMemory(dev.device(), c.buffer, c.mem, 0);
     if (r != VK_SUCCESS) {
         NXLOG_E(kTag, "buffer over pool %p %s %zu of %zu failed (%d)", static_cast<void*>(g->base), what, index, count, static_cast<int>(r));
-        c.failed = true;
-        return false;
+        return fail();
     }
     counters().pools_imported.fetch_add(1);
     {   // a slow import stalls a vkQueueSubmit2 running beside it (the driver): size and where the time went, to tell page pinning from the rest
@@ -217,11 +246,12 @@ bool import_range(PoolGpu* g, PoolChunk& c, uint64_t off, uint64_t size, const c
         if (total >= 20.0)
             NXLOG_I(kTag, "slow pool import: %p, %llu MiB (flags 0x%x, %s %zu of %zu, %s): %.1f ms (host pointer properties %.1f, vkAllocateMemory %.1f, buffer and bind %.1f) on %s",
                     reinterpret_cast<void*>(start), static_cast<unsigned long long>(size >> 20), static_cast<unsigned>(g->flags), what, index, count,
-                    c.view ? "through a private view" : "at its own address", total, msd(tm0, tm1), msd(tm1, tm2), msd(tm2, tm3),
+                    c.view ? "through a private view" : "at its own address", total,
+                    msd(tm0, tm_props), msd(tm1, tm2), msd(tm_props, tm1) + msd(tm2, tm3),
                     nxrt::hitch_on_render_thread() ? "the render thread" : "the import worker");
     }
     NXLOG_D(kTag, "pool %p %s %zu of %zu imported: offset 0x%llx, 0x%llx bytes, memory type %u", static_cast<void*>(g->base), what, index, count,
-            static_cast<unsigned long long>(off), static_cast<unsigned long long>(size), ty);
+            static_cast<unsigned long long>(off), static_cast<unsigned long long>(size), static_cast<unsigned>(ty));
     return true;
 }
 
@@ -350,10 +380,11 @@ PoolChunk* pool_span(PoolGpu* g, uint64_t off, uint64_t size) {
 // ---- background import --------------------------------------------------------------------------------------------------
 // One worker thread imports pools as they are created. The pool is kept alive by a reference while it is queued or running; the render
 // thread, when it needs a pool that is still in flight, waits for it instead of importing a second time.
-std::mutex g_pf_mu;
-std::condition_variable g_pf_cv;
-std::deque<Ref<MemoryPool>> g_pf_queue;
-std::thread g_pf_thread;
+// ExitProcess can bypass pool_shutdown while the importer is still joinable.
+std::mutex& g_pf_mu = *new std::mutex;
+std::condition_variable& g_pf_cv = *new std::condition_variable;
+auto& g_pf_queue = *new std::deque<Ref<MemoryPool>>;
+std::thread& g_pf_thread = *new std::thread;
 bool g_pf_stop = false;
 
 void prefetch_loop() {

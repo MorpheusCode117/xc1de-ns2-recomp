@@ -82,7 +82,7 @@ void prof_sampler_label(const char* label);
 // A thread checks every poll_ms whether diag_frame_tick() advanced; after `seconds` without a tick it dumps every registered
 // thread's host stack (SuspendThread, capture RIP/stack through RtlVirtualUnwind into a fixed buffer, ResumeThread: no
 // allocation while a thread is suspended), symbolised, plus guest lr / x29 chain, to the log and to the report file, then calls
-// on_fire. It fires once per freeze (re-arms after the next tick).
+// on_fire. Sustained frame recovery clears automatic reports, never manually requested dumps.
 struct WatchdogOptions {
     double seconds = 0;                  // 0 = [diag] watchdog_seconds (env NXRT_DIAG_WATCHDOG_SECONDS), default 10; < 0 = disabled
     const char* report_path = nullptr;   // nullptr: "<exe name>_freeze.txt" next to the exe; "" = no file
@@ -94,6 +94,15 @@ void watchdog_start(const WatchdogOptions& opt = {});
 void watchdog_stop();
 bool watchdog_running();
 void diag_progress();                  // a heartbeat that is not a frame: long work that is moving (texture transcodes on a cold cache) keeps the watchdog quiet
+void diag_long_op_begin();
+void diag_long_op_end();
+struct WatchdogLongOp {
+    bool active;
+    explicit WatchdogLongOp(bool on = true) : active(on) { if (active) diag_long_op_begin(); }
+    ~WatchdogLongOp() { if (active) diag_long_op_end(); }
+    WatchdogLongOp(const WatchdogLongOp&) = delete;
+    WatchdogLongOp& operator=(const WatchdogLongOp&) = delete;
+};
 void diag_frame_tick();                // call once per presented frame (or any heartbeat)
 void diag_frame_tick_nolisten();       // the same without calling the frame listener (the test tooling's own boundary)
 void diag_set_frame_listener(void (*fn)());   // called by diag_frame_tick after counting (test tooling's frame source "tick"); null removes it

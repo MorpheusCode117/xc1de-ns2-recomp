@@ -138,7 +138,7 @@ struct Gpu {
 
     // deferred destruction
     std::mutex dmu;
-    std::vector<std::function<void()>> pending_destroy;   // from any thread, assigned a serial by the render thread
+    std::vector<Deferred> pending_destroy;
     std::deque<Deferred> deferred;                        // render thread
 
     PresentPass present;
@@ -183,13 +183,13 @@ uint64_t read_present_completed() {
 }
 
 void drain_pending_destroy() {
-    std::vector<std::function<void()>> pend;
+    std::vector<Deferred> pend;
     {
         std::lock_guard<std::mutex> lk(g->dmu);
         pend.swap(g->pending_destroy);
     }
-    const uint64_t s = g->recording ? g->recording : g->submitted;
-    for (auto& fn : pend) g->deferred.push_back({s, std::move(fn)});
+    const uint64_t cur = g->recording ? g->recording : g->submitted;
+    for (auto& d : pend) g->deferred.push_back({std::max(cur, d.serial), std::move(d.fn)});
 }
 
 void retire(int64_t budget_ns = 0) {
@@ -236,6 +236,7 @@ void retire(int64_t budget_ns = 0) {
 }
 
 thread_local bool t_render_thread = false;
+thread_local bool t_reporting_render_throw = false;
 // [nvn] test_throw_every = N (tests only): every Nth recorded submission and every Nth present throws std::bad_alloc, to check that
 // a failed render job costs a frame and nothing else.
 void test_throw(std::atomic<uint64_t>& n) {
@@ -249,13 +250,20 @@ std::atomic<int> g_render_throw_reports{0};
 
 // A C++ exception thrown on the render thread is caught by render_loop, which aborts that job; the first few are logged with
 // the throwing stack (the catch alone cannot say where it came from).
-LONG WINAPI render_throw_report(EXCEPTION_POINTERS* ep) {
-    if (t_render_thread && ep && ep->ExceptionRecord && ep->ExceptionRecord->ExceptionCode == 0xE06D7363u &&
+LONG WINAPI render_throw_report(EXCEPTION_POINTERS* ep) noexcept {
+    if (t_render_thread && !t_reporting_render_throw && ep && ep->ExceptionRecord &&
+        ep->ExceptionRecord->ExceptionCode == 0xE06D7363u &&
         g_render_throw_reports.fetch_add(1) < 3) {
-        MEMORYSTATUSEX ms = {sizeof(ms)};
-        GlobalMemoryStatusEx(&ms);
-        NXLOG_E(kTag, "render thread C++ exception (system commit free %.1f GB of %.1f GB): %s", ms.ullAvailPageFile / 1073741824.0,
-                ms.ullTotalPageFile / 1073741824.0, nxrt::crash_build_report(ep).c_str());
+        t_reporting_render_throw = true;
+        const auto reset = on_exit([] { t_reporting_render_throw = false; });
+        try {
+            MEMORYSTATUSEX ms = {sizeof(ms)};
+            GlobalMemoryStatusEx(&ms);
+            NXLOG_E(kTag, "render thread C++ exception (system commit free %.1f GB of %.1f GB): %s",
+                    ms.ullAvailPageFile / 1073741824.0, ms.ullTotalPageFile / 1073741824.0, nxrt::crash_build_report(ep).c_str());
+        } catch (...) {
+            OutputDebugStringA("nxrt: render exception report failed; continuing the original exception\n");
+        }
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -702,8 +710,10 @@ void defer_destroy(std::function<void()> fn) {
         fn();
         return;
     }
+    // Queued submissions may not have reached the render thread yet.
+    const uint64_t min_serial = on_render_thread() ? 0 : g->reserved.load(std::memory_order_acquire);
     std::lock_guard<std::mutex> lk(g->dmu);
-    g->pending_destroy.push_back(std::move(fn));
+    g->pending_destroy.push_back({min_serial, std::move(fn)});
     g_gauge_deferred.add(1);
 }
 
@@ -1773,10 +1783,13 @@ GameViewportInfo scale_viewport_info(const GameViewportInfo& gvi, float scene_sc
                                      int out_min) {
     GameViewportInfo out = gvi;
     if (gvi.render_w > 0 && gvi.render_h > 0) {
+        static const int min_w = static_cast<int>(nxrt::config_get_int("gfx", "render_scale_min_width", 0));
+        const bool align_scene = be::gpu::scene_alignment_active();
         const float r_sc = be::gpu::compute_attachment_scale(
             static_cast<int>(gvi.render_w), static_cast<int>(gvi.render_h),
             NVN_TEXTURE_TARGET_2D, 0, false, 1, 1,
-            scene_scale, out_scale, out_min, 0, quality_out_h > 0, static_cast<int>(quality_out_h));
+            scene_scale, out_scale, out_min, align_scene ? min_w : 0, quality_out_h > 0, static_cast<int>(quality_out_h),
+            be::gpu::ladder_lock_active(), align_scene);
         out.render_w = static_cast<uint32_t>(std::max(1L, std::lround(static_cast<double>(gvi.render_w) * r_sc)));
         out.render_h = static_cast<uint32_t>(std::max(1L, std::lround(static_cast<double>(gvi.render_h) * r_sc)));
     }
@@ -1784,7 +1797,8 @@ GameViewportInfo scale_viewport_info(const GameViewportInfo& gvi, float scene_sc
         const float b_sc = be::gpu::compute_attachment_scale(
             static_cast<int>(gvi.base_w), static_cast<int>(gvi.base_h),
             NVN_TEXTURE_TARGET_2D, 0, false, 1, 1,
-            scene_scale, out_scale, out_min, 0, quality_out_h > 0, static_cast<int>(quality_out_h));
+            scene_scale, out_scale, out_min, 0, quality_out_h > 0, static_cast<int>(quality_out_h),
+            be::gpu::ladder_lock_active());
         out.base_w = static_cast<uint32_t>(std::max(1L, std::lround(static_cast<double>(gvi.base_w) * b_sc)));
         out.base_h = static_cast<uint32_t>(std::max(1L, std::lround(static_cast<double>(gvi.base_h) * b_sc)));
     }

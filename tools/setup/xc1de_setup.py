@@ -1209,7 +1209,11 @@ def lift_inputs_hash(repo, exefs_dir):
     return {"tool": tool_hash, "modules": mods}
 
 
-def link_inputs_hash(repo, install, rtlib, lift_state, cpu_var):
+def lean_lift_flags():
+    return ["-g0", "-fomit-frame-pointer"] if os.environ.get("XC1DE_ZIG_LEAN") == "1" else []
+
+
+def link_inputs_hash(repo, install, rtlib, lift_state, cpu_var, lean_flags):
     """Content hash governing whether xc1de_boot.exe must be relinked."""
     repo = Path(repo)
     abi = runtime_abi_signature(repo, install, rtlib)
@@ -1225,6 +1229,8 @@ def link_inputs_hash(repo, install, rtlib, lift_state, cpu_var):
         "stub": _hash_named_files(pairs),
         "lift": lift_state,
     }
+    if lean_flags:
+        payload["lift_flags"] = lean_flags
     return _sha256_bytes(json.dumps(payload, sort_keys=True).encode("utf-8"))
 
 
@@ -1387,20 +1393,11 @@ def check_package_manifest(repo, install, cpu_var=None, seed_legacy=False, packa
 
     # 2. Link inputs (xc1de_rt.dll exported ABI + xc1de_stub.cpp + lift + cpu) and runtime DLLs beside xc1de_boot.exe
     cpu_v = cpu_var or cpu_variant(zig)
-    want_link = link_inputs_hash(repo, install, rtlib, want_lift, cpu_v)
-    prev_link = manifest.get("link")
-    stamp = install / "build" / "link-stamp.json"
-    sig = runtime_signature(rtlib)
-    link_stale = False
-    if want_link is not None:
-        if prev_link is not None:
-            if prev_link != want_link:
-                link_stale = True
-                reasons.append("boot exe inputs or runtime ABI changed")
-        else:
-            if not (link_stamp_matches(stamp, sig) or exe_abi_compatible(exe, repo, install, rtlib)):
-                link_stale = True
-                reasons.append("xc1de_boot.exe ABI does not match runtime/xc1de_rt.dll")
+    lean_flags = lean_lift_flags()
+    want_link = link_inputs_hash(repo, install, rtlib, want_lift, cpu_v, lean_flags)
+    link_stale = not boot_link_current(exe, repo, install, rtlib, manifest.get("link"), want_link, lean_flags)
+    if link_stale:
+        reasons.append("boot exe inputs, lift flags or runtime ABI changed")
 
     cur_dlls = [dll.name for dll in sorted(Path(rtlib).parent.glob("*.dll"))]
     cur_dll_lower = {name.lower() for name in cur_dlls}
@@ -1726,11 +1723,37 @@ def runtime_signature(rtlib):
         return None
 
 
-def link_stamp_matches(stamp, sig):
+def read_link_stamp(stamp):
     try:
-        return sig is not None and json.loads(stamp.read_text(encoding="utf-8")) == sig
+        data = json.loads(stamp.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
+        return {}
+
+
+def link_stamp_matches(stamp, sig):
+    return sig is not None and read_link_stamp(stamp) == sig
+
+
+def boot_link_signature(rtlib, lean_flags):
+    sig = runtime_signature(rtlib)
+    if sig is not None and lean_flags:
+        sig["lift_flags"] = lean_flags
+    return sig
+
+
+def boot_link_current(exe, repo, install, rtlib, prev_link, want_link, lean_flags):
+    if not exe.is_file():
         return False
+    stamp = read_link_stamp(install / "build" / "link-stamp.json")
+    if stamp and stamp.get("lift_flags", []) != lean_flags:
+        return False
+    if want_link is None:
+        return stamp == boot_link_signature(rtlib, lean_flags)
+    if prev_link is not None:
+        return prev_link == want_link
+    # The PE ABI alone cannot establish how a legacy executable was compiled.
+    return not lean_flags and (stamp == runtime_signature(rtlib) or exe_abi_compatible(exe, repo, install, rtlib))
 
 
 def install_runtime_signature(install, payload=None):
@@ -1753,26 +1776,20 @@ def step_link_package(r, repo, install, zig, rtlib, jobs):
     started = r.step("link")
     exe = install / "xc1de_boot.exe"
     stamp = install / "build" / "link-stamp.json"
-    sig = runtime_signature(rtlib)
+    lean_flags = lean_lift_flags()
+    sig = boot_link_signature(rtlib, lean_flags)
     manifest = load_install_manifest(install)
     cpu_var = cpu_variant(zig)
-    want_link = link_inputs_hash(repo, install, rtlib, manifest.get("lift"), cpu_var)
+    want_link = link_inputs_hash(repo, install, rtlib, manifest.get("lift"), cpu_var, lean_flags)
     prev_link = manifest.get("link")
     # Keep the exe when the manifest's ABI+stub+lift hash still matches (routine xc1de_rt.dll-only updates keep the
     # same 17 C exports and only need the new DLLs copied beside the exe). For legacy installs without a manifest,
     # seed the manifest when the existing exe already matches link-stamp.json or passes PE import/export ABI checks.
-    exe_current = False
-    if exe.is_file() and want_link is not None:
-        if prev_link == want_link:
-            exe_current = True
-        elif prev_link is None and (link_stamp_matches(stamp, sig) or exe_abi_compatible(exe, repo, install, rtlib)):
+    if boot_link_current(exe, repo, install, rtlib, prev_link, want_link, lean_flags):
+        if want_link is not None and prev_link is None:
             r.log("  manifest: seeded link from existing xc1de_boot.exe (legacy install, ABI compatible)")
             manifest["link"] = want_link
             save_install_manifest(install, manifest, dry=r.dry)
-            exe_current = True
-    elif exe.is_file() and link_stamp_matches(stamp, sig):
-        exe_current = True
-    if exe_current:
         # Clear high-entropy ASLR on existing installs across upgrades without forcing a full Zig relink.
         if not r.dry and clear_high_entropy_va(exe):
             r.log("  patched %s: cleared HIGH_ENTROPY_VA" % exe.name)
@@ -1792,16 +1809,18 @@ def step_link_package(r, repo, install, zig, rtlib, jobs):
     stub = repo / "xc1de" / "src" / "xc1de_stub.cpp"
     if not stub.is_file():
         return r.end_step("link", started, False, "the package has no xc1de/src/xc1de_stub.cpp")
-    mcpu = "-mcpu=" + cpu_variant(zig)
+    mcpu = "-mcpu=" + cpu_var
     # ZIG_FLAGS starts with -target <triple>; the processor goes right after the triple.
-    flags = [str(zig), "c++", "-target", "x86_64-windows-gnu", mcpu] + ZIG_FLAGS[2:]
+    compile_flags = ZIG_FLAGS[:2] + [mcpu] + ZIG_FLAGS[2:] + lean_flags
+    flags = [str(zig), "c++"] + compile_flags
+    cache_key = _sha256_bytes(json.dumps([file_fingerprint_fast(zig), compile_flags]).encode("utf-8"))[:16]
     srcs = sorted(lift.glob("*/*.cpp"))
     if not srcs:
         return r.end_step("link", started, False, "nothing was lifted")
     objs = []
     todo = []
     for s in srcs:
-        o = obj / s.parent.name / (s.stem + ".o")
+        o = obj / s.parent.name / cache_key / (s.stem + ".o")
         o.parent.mkdir(parents=True, exist_ok=True)
         objs.append(o)
         if not o.is_file() or o.stat().st_mtime < s.stat().st_mtime:
@@ -1823,7 +1842,7 @@ def step_link_package(r, repo, install, zig, rtlib, jobs):
             funcs_h = mod_dir / "funcs.h"
             if not funcs_h.is_file():
                 continue
-            pch_dir = obj / mod_name
+            pch_dir = obj / mod_name / cache_key
             pch_dir.mkdir(parents=True, exist_ok=True)
             pch_hdr = pch_dir / "nx_pch.h"
             pch_out = pch_dir / "nx_pch.h.pch"
@@ -1884,8 +1903,7 @@ def step_link_package(r, repo, install, zig, rtlib, jobs):
     copy_runtime_dlls(r, rtlib.parent, install, prev_dlls=manifest.get("runtime_dlls"))
     finalize_m3_state(r, install)
     manifest["runtime_dlls"] = [dll.name for dll in sorted(Path(rtlib.parent).glob("*.dll"))]
-    if want_link is not None:
-        manifest["link"] = want_link
+    manifest["link"] = want_link
     save_install_manifest(install, manifest, dry=r.dry)
     if not r.dry and sig is not None:
         stamp.parent.mkdir(parents=True, exist_ok=True)

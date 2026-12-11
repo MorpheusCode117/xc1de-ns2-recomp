@@ -1,5 +1,20 @@
 # Release notes
 
+## Unreleased
+
+- **Pipeline cache:** keep the driver workaround lock on Intel only, avoiding a cache-saver lock convoy on NVIDIA/AMD. Compute prewarm remains NVIDIA-only by default.
+- **Shutdown:** keep background compiler/prefetch state alive through process exit. Explicit shutdown still joins workers; an active driver compilation can delay closing by tens of seconds instead of outliving its Vulkan resources.
+- **Resource lifetime:** off-thread destruction remembers queued submission serials, preventing retirement before those submissions finish.
+- **Freeze diagnostics:** use a 60-second threshold at boot and during marked long operations, retain normal monitoring otherwise, and remove automatic reports only after sustained frame recovery. Manual dumps are preserved.
+- **Streamline:** select the adapter natively before loading NVIDIA hooks, bypass them on AMD/Intel, and retry natively if interposed device creation reports a missing extension.
+- **Saves:** align IPC and guest shared-memory clocks to the raw tick epoch. Use XC:DE NS2 v2.0.0 account save/journal defaults (`0xC14000` each), with zero device save allocation. Existing save metadata is not shrunk.
+- **Stability:** accept long Windows paths for the extracted RomFS and mod folders, mark unmapped ranges free before removing their host backing, and prevent render-exception reporting from masking the original exception if reporting itself throws.
+- **Scheduler:** resolve process names only when logging a boost. The opt-in `[sched] starvation_lean` mode also polls less frequently when idle; the default polling cadence is unchanged.
+- **Profiler:** name verified lifted-function frames in a mapless boot executable without guessing names for unrelated native frames.
+- **Vulkan memory:** import host allocations using memory types compatible with both the pointer and the buffer. Cached host imports and adaptive VMA default-pool block sizes are opt-in; the dedicated streaming texture pool is unchanged.
+- **Experimental:** opt-in scene alignment keeps half-size effects proportional on known XC1 resolution rungs. See [build options](BUILD.md) for opt-in ThinLTO/CX16 and lean Zig compilation. None of these options changes the default settings.
+- Related hardening for issues #4 and #6, not confirmed fixes for the public reports. The AMD test build with default settings ran successfully on an RX 9070 XT; this does not validate opt-in AMD compute prewarm. The new stability and scheduler changes have not been packaged or tested in-game.
+
 ## 0.0.2
 
 - **Films play with sound.** The runtime is now built with libvorbis and libvpx: pre-rendered films have their audio
@@ -10,6 +25,11 @@
   render thread needs. The first launch after a driver update spends several minutes (up to about ten) doing this in the
   background. Other GPUs are not affected (`[nvn] compute_prewarm` forces it on or off).
 - **Freeze report names the shader.** When the watchdog dumps a freeze, it now lists the shader(s) being compiled.
+- **Fixed: the game's dynamic resolution reached the upscaler.** "Lock render resolution" (`[upscale] lock_render_size`) and the
+  native render quality did not hold the 3D resolution: the game's lower steps (95 %, 87.5 %, 80 % of the top one) still went to
+  DLSS / FSR, and the image went soft and sharp again when they changed (seen at 4K with DLSS). The lower steps are now drawn at the
+  size of the top one. The lock is on by default (`[upscale] lock_render_size = 0` turns it off, `render_quality = console` keeps the
+  game's dynamic resolution) and works with every upscaler. In heavy scenes it costs a little GPU time, since the game can no longer lower the resolution.
 - **Settings:** the baseline `nxrt.ini` (60 fps, FIFO present mode, native render size and a locked render size) is no
   longer lost when a setting is changed in the launcher before the first game start.
 - **Setup:** a locked `status.json` or a non-ASCII install path no longer fails the build, and the headless shader

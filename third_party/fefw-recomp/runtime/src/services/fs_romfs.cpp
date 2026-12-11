@@ -99,6 +99,11 @@ std::wstring long_path(std::wstring p) {
     return L"\\\\?\\" + p;
 }
 
+std::filesystem::path absolute_host_path(const std::wstring& path, std::error_code& ec) {
+    const auto abs = std::filesystem::absolute(std::filesystem::path(path), ec);
+    return ec ? std::filesystem::path() : std::filesystem::path(long_path(abs.lexically_normal().wstring()));
+}
+
 // One folder or file of the host tree. Layout fields are filled in once the tree is complete.
 struct Node {
     std::string name;            // UTF-8; empty for the root
@@ -588,17 +593,23 @@ ModsResult apply_mods(Node& root, const std::filesystem::path& host_abs) {
     // Every RomFS image is built here, the add-on packs included. A mod lays files over the *game's* romfs; overlaying
     // a pack's image as well would put the same file in seven storages and report it as 'added' six times.
     {
+        std::wstring path;
+        if (!to_wide(config_get_str("fs", "romfs", "game/romfs"), path)) return {};
         std::error_code e;
-        const std::filesystem::path want = std::filesystem::absolute(
-            std::filesystem::path(config_get_str("fs", "romfs", "game/romfs")), e);
-        if (e || !std::filesystem::exists(want, e)) return {};
+        const auto want = absolute_host_path(path, e);
+        if (e) return {};
         if (!std::filesystem::equivalent(want, host_abs, e) || e) return {};
     }
     const std::string dir_s = config_get_str("fs", "mods", "mods");
     if (dir_s.empty()) return {};
-    const std::filesystem::path dir(dir_s);
+    std::wstring mods_path;
+    if (!to_wide(dir_s, mods_path)) {
+        NXLOG_W("mods", "mods: folder name is not valid UTF-8");
+        return {};
+    }
     std::error_code ec;
-    if (!std::filesystem::is_directory(dir, ec)) {
+    const auto dir = absolute_host_path(mods_path, ec);
+    if (ec || !std::filesystem::is_directory(dir, ec)) {
         NXLOG_I("mods", "mods: no folder at %s", dir_s.c_str());
         return {};
     }
@@ -888,14 +899,14 @@ bool make_layout(const std::string& host_dir, Layout& L, std::string* err) {
         return false;
     }
     std::error_code ec;
-    const std::filesystem::path abs = std::filesystem::absolute(std::filesystem::path(wdir), ec);
+    const auto abs = absolute_host_path(wdir, ec);
     if (ec || (!packaged && !std::filesystem::is_directory(abs, ec))) {
         if (err) *err = "not a folder: " + host_dir;
         return false;
     }
     Node root;
     root.is_dir = true;
-    root.host = long_path(abs.wstring());
+    root.host = abs.wstring();
     if (!(packaged ? scan_nup(host_dir, root, msg) : scan(root, msg))) {
         if (err) *err = msg;
         return false;

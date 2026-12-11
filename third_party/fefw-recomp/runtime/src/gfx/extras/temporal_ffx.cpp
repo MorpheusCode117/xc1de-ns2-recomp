@@ -13,8 +13,11 @@
 #include <string>
 #include <vector>
 
+#include <algorithm>
+
 #include "extras/temporal.h"
 #include "nxrt/config.h"
+#include "nxrt/diag.h"
 #include "nxrt/extras.h"
 #include "nxrt/gfx.h"
 #include "nxrt/log.h"
@@ -399,6 +402,15 @@ public:
             reset_contexts();
             follow_size_active_ = follow_size;
         }
+        bool need_make = !follow_size && (!ctx_ || f.render.width > max_render_.width || f.render.height > max_render_.height ||
+                                         f.out.width != max_out_.width || f.out.height != max_out_.height);
+        if (follow_size) {
+            need_make = std::none_of(slots_.begin(), slots_.end(), [&](const Slot& s) {
+                return s.ctx && !s.fresh && s.render.width == f.render.width && s.render.height == f.render.height &&
+                       s.out.width == f.out.width && s.out.height == f.out.height;
+            });
+        }
+        const WatchdogLongOp long_op(need_make);
         if (follow_size && !slot_for(f.render, f.out)) {
             failed_ = true;
             return false;
@@ -411,8 +423,7 @@ public:
             Slot& cs = slots_[cur_slot_];
             if (cs.fresh) { cs.fresh = false; force_reset = true; }
         }
-        if (!follow_size && (!ctx_ || f.render.width > max_render_.width || f.render.height > max_render_.height || f.out.width != max_out_.width ||
-                             f.out.height != max_out_.height)) {
+        if (!follow_size && need_make) {
             if (!make(f.render, f.out)) {
                 failed_ = true;
                 return false;

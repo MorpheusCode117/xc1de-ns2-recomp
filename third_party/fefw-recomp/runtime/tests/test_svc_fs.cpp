@@ -433,3 +433,34 @@ NXTEST(multi_commit_manager_opens) {
     CHECK(fsys.call(10).ok());
     CHECK(stdfs::is_directory(f.save / "account" / "03000000000000000400000000000000" / "d"));
 }
+
+NXTEST(smaller_title_defaults_preserve_existing_account_save) {
+    Fixture f;
+    nxrt::config_set("title", "account_save_size", "67108864");
+    nxrt::config_set("title", "account_save_journal", "67108864");
+    nxrt::services::reset_all();
+    bool created = false;
+    REQUIRE(nxrt::services::fsapi::ensure_account_save(1, 2, &created) == 0);
+    REQUIRE(created);
+    Session s = open_fsp();
+    Session fsys = s.sub(open_save(s, attr(1, 1, 2)));
+    REQUIRE(fsys.valid());
+    REQUIRE(fs_call_path(fsys, 0, "/existing.sav", Args().u32(0).pad(4).i64(16)).ok());
+    REQUIRE(fsys.call(10).ok());
+    fsys = {};
+    s = {};
+    nxrt::config_set("title", "account_save_size", "12664832");
+    nxrt::config_set("title", "account_save_journal", "12664832");
+    nxrt::services::reset_all();
+    REQUIRE(nxrt::services::fsapi::ensure_account_save(1, 2, &created) == 0);
+    CHECK(!created);
+    int64_t size = 0, journal = 0;
+    REQUIRE(nxrt::services::fsapi::account_save_size(1, 2, &size, &journal) == 0);
+    CHECK_EQ(size, 67108864);
+    CHECK_EQ(journal, 67108864);
+    s = open_fsp();
+    fsys = s.sub(open_save(s, attr(1, 1, 2)));
+    REQUIRE(fsys.valid());
+    const Reply entry = fs_call_path(fsys, 7, "/existing.sav");
+    CHECK(entry.ok());
+}

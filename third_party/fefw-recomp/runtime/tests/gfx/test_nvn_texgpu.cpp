@@ -5,17 +5,22 @@
 // the dummy views. Each case builds its own device and textures and checks that validation reports nothing and that no VMA
 // allocation is left after shutdown.
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <nxrt/config.h>
@@ -26,6 +31,7 @@
 #include "nvn_gpu.h"
 #include "nvn_gpu_internal.h"
 #include "nvn_hudless.h"
+#include "nvn_pipeline.h"
 #include "nvn_texdata.h"
 #include "nvn_texprep.h"
 #include "nvn_texture_layout.h"
@@ -55,6 +61,24 @@ namespace gpu = nxrt::nvn::be::gpu;
 namespace {
 
 uint32_t g_next_id = 100;
+
+struct CompileGate {
+    std::mutex mu;
+    std::condition_variable cv;
+    bool entered = false, release = false;
+};
+CompileGate* g_compile_gate = nullptr;
+
+VKAPI_ATTR VkResult VKAPI_CALL blocked_compute(VkDevice, VkPipelineCache, uint32_t,
+                                               const VkComputePipelineCreateInfo*, const VkAllocationCallbacks*, VkPipeline* out) {
+    CompileGate& gate = *g_compile_gate;
+    std::unique_lock<std::mutex> lk(gate.mu);
+    gate.entered = true;
+    gate.cv.notify_all();
+    gate.cv.wait(lk, [&] { return gate.release; });
+    *out = VK_NULL_HANDLE;
+    return VK_PIPELINE_COMPILE_REQUIRED;
+}
 
 // Texture data is cached on disk by prepare_texture: the tests keep the cache off (the env var wins over the config).
 void no_cache() {
@@ -220,6 +244,101 @@ void teardown(Rig& r) {
 }  // namespace
 
 // ---- 1: RGBA8, four levels, every level bit exact -----------------------------------------------------------------------
+NXTEST(cache_saver_does_not_queue_behind_non_intel_compile) {
+    const std::string old_cache = config_get_str("nvn", "pipeline_cache", "pipeline_cache.bin");
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto cache = std::filesystem::temp_directory_path() / ("nxrt_cache_lock_" + std::to_string(stamp) + ".bin");
+    config_set("nvn", "pipeline_cache", cache.string().c_str());
+    Rig r;
+    if (!bring_up(r)) {
+        config_set("nvn", "pipeline_cache", old_cache.c_str());
+        CHECK(false);
+        return;
+    }
+    if (r.dev->properties().vendorID == 0x8086u) {
+        teardown(r);
+        config_set("nvn", "pipeline_cache", old_cache.c_str());
+        nxtest::skip("Intel intentionally serializes pipeline cache access");
+        return;
+    }
+    const VkPipelineCache handle = gpu::pipeline_cache_handle();
+    CHECK(handle != VK_NULL_HANDLE);
+    CompileGate gate;
+    g_compile_gate = &gate;
+    const auto real_create = vkCreateComputePipelines;
+    vkCreateComputePipelines = blocked_compute;
+    std::thread compiler([&] {
+        VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        VkPipeline pipe = VK_NULL_HANDLE;
+        gpu::create_compute_pipeline_tracked(r.dev->device(), handle, &ci, &pipe);
+    });
+    {
+        std::unique_lock<std::mutex> lk(gate.mu);
+        gate.cv.wait(lk, [&] { return gate.entered; });
+    }
+    std::promise<void> saved;
+    auto done = saved.get_future();
+    std::thread saver([&] { gpu::pipeline_cache_save(); saved.set_value(); });
+    const bool saved_during_compile = done.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
+    {
+        std::lock_guard<std::mutex> lk(gate.mu);
+        gate.release = true;
+    }
+    gate.cv.notify_all();
+    compiler.join();
+    saver.join();
+    vkCreateComputePipelines = real_create;
+    g_compile_gate = nullptr;
+    CHECK(saved_during_compile);
+    CHECK(std::filesystem::exists(cache));
+    teardown(r);
+    config_set("nvn", "pipeline_cache", old_cache.c_str());
+    std::filesystem::remove(cache);
+}
+
+NXTEST(off_thread_defer_destroy_waits_for_queued_submissions) {
+    if (!config_get_bool("nvn", "async_submit", true)) {
+        nxtest::skip("requires async submissions");
+        return;
+    }
+    Rig r;
+    REQUIRE(bring_up(r));
+    gpu::run_frame_sync([](Frame&) {});
+    gpu::finish();
+
+    std::mutex mu;
+    std::condition_variable cv;
+    bool paused = false, release = false;
+    std::thread blocker([&] {
+        gpu::run_on_render_thread([&] {
+            std::unique_lock<std::mutex> lk(mu);
+            paused = true;
+            cv.notify_all();
+            cv.wait(lk, [&] { return release; });
+        });
+    });
+    {
+        std::unique_lock<std::mutex> lk(mu);
+        cv.wait(lk, [&] { return paused; });
+    }
+    const uint64_t queued_serial = gpu::submit({});
+    std::atomic<bool> destroyed{false}, destroyed_early{false};
+    gpu::defer_destroy([&] {
+        if (!gpu::serial_done(queued_serial)) destroyed_early.store(true);
+        destroyed.store(true);
+    });
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        release = true;
+    }
+    cv.notify_all();
+    blocker.join();
+    gpu::finish();
+    CHECK(!destroyed_early.load());
+    CHECK(destroyed.load());
+    teardown(r);
+}
+
 NXTEST(upload_readback_rgba8_levels) {
     Rig r;
     if (!bring_up(r)) {
@@ -1427,6 +1546,82 @@ NXTEST(attachment_scale_xc1de_targets) {
     CHECK(near_f(gpu::compute_attachment_scale(512, 256, T2D, 0, false, 1, 1, o1440, o1440, 1920, 0, true, 1440), 1.0f));
 }
 
+// The dynamic-resolution lock: a lower rung is scaled to the size of the top one, so the upscaler's input is the same whatever rung the game picks.
+NXTEST(attachment_scale_ladder_lock) {
+    constexpr int T2D = NVN_TEXTURE_TARGET_2D;
+    auto near_f = [](float got, float want) { return std::fabs(got - want) < 1e-2f; };   // products with a width reach 3840: a float's last digits
+    auto sc = [&](int w, int h, float scene, float out, bool qset, int qh, bool lock) {
+        return gpu::compute_attachment_scale(w, h, T2D, 0, false, 1, 1, scene, out, 1920, 0, qset, qh, lock);
+    };
+    // Native at 1080p: scene 1.5. Every rung ends at 1920x1080, its half-size companions at 960x540.
+    CHECK(near_f(sc(1280, 720, 1.5f, 1.0f, true, 1080, true), 1.5f));
+    CHECK(near_f(sc(1216, 684, 1.5f, 1.0f, true, 1080, true) * 1216.0f, 1920.0f));
+    CHECK(near_f(sc(1216, 684, 1.5f, 1.0f, true, 1080, true) * 684.0f, 1080.0f));
+    CHECK(near_f(sc(1024, 576, 1.5f, 1.0f, true, 1080, true) * 1024.0f, 1920.0f));
+    CHECK(near_f(sc(608, 342, 1.5f, 1.0f, true, 1080, true) * 608.0f, 960.0f));
+    CHECK(near_f(sc(512, 288, 1.5f, 1.0f, true, 1080, true) * 512.0f, 960.0f));
+    // Without the lock the same sizes get the plain scene scale (the game's ladder shows through).
+    CHECK(near_f(sc(1216, 684, 1.5f, 1.0f, true, 1080, false), 1.5f));
+    // No render quality, scene and output scale 1: only the rungs scale, everything else stays 1x.
+    CHECK(near_f(sc(1216, 684, 1.0f, 1.0f, false, 0, true) * 1216.0f, 1280.0f));
+    CHECK(near_f(sc(1280, 720, 1.0f, 1.0f, false, 0, true), 1.0f));
+    CHECK(near_f(sc(1920, 1080, 1.0f, 1.0f, false, 0, true), 1.0f));
+    CHECK(near_f(sc(1216, 684, 1.0f, 1.0f, false, 0, false), 1.0f));
+    // 4K Native: scene 3.0 -> every rung is 3840x2160.
+    CHECK(near_f(sc(1120, 632, 3.0f, 2.0f, true, 2160, true) * 1120.0f, 3840.0f));
+    // 960x540 is also the 1080p half-resolution path: the lock leaves it to the usual rules.
+    CHECK(near_f(sc(960, 540, 3.0f, 2.0f, true, 2160, true), 2.0f));
+    // Compressed or non-2D textures of a rung's size are never scaled.
+    CHECK(near_f(gpu::compute_attachment_scale(1216, 684, T2D, 0, true, 4, 4, 1.5f, 1.0f, 1920, 0, true, 1080, true), 1.0f));
+}
+
+NXTEST(locked_scene_alignment_keeps_half_sizes_exact) {
+    constexpr int target = NVN_TEXTURE_TARGET_2D;
+    auto sc = [&](int w, int h, bool align, bool lock = true, int min_w = 0) {
+        return gpu::compute_attachment_scale(w, h, target, 0, false, 1, 1, 1.0f, 1.0f, 1920, min_w, false, 0, lock, align);
+    };
+    const float full = sc(1120, 632, true), half = sc(560, 316, true);
+    CHECK_EQ(full, half);
+    CHECK_EQ(std::lround(1120 * full), 1276);
+    CHECK_EQ(std::lround(632 * full), 720);
+    CHECK_EQ(std::lround(560 * half), 638);
+    CHECK_EQ(std::lround(316 * half), 360);
+    CHECK_EQ(std::lround(632 * sc(1120, 632, false)), 722);
+    CHECK_EQ(sc(1120, 632, true, false), 1.0f);
+    CHECK_EQ(sc(1120, 632, true, true, 600), sc(1120, 632, false));
+    CHECK_EQ(sc(960, 540, true), 1.0f);
+    CHECK_EQ(sc(1920, 1080, true), 1.0f);
+}
+
+NXTEST(locked_scene_attachments_match_reported_viewport) {
+    Rig r;
+    REQUIRE(bring_up(r));
+    {
+        Tex full, half;
+        constexpr int flags = NVN_TEXTURE_FLAGS_COMPRESSIBLE;
+        REQUIRE(make_tex(full, info(NVN_TEXTURE_TARGET_2D, 1120, 632, 1, 1, NVN_FORMAT_RGBA8, flags)));
+        REQUIRE(make_tex(half, info(NVN_TEXTURE_TARGET_2D, 560, 316, 1, 1, NVN_FORMAT_RGBA8, flags)));
+        const bool aligned = config_get_bool("upscale", "align_scene", false);
+        VkExtent3D f{}, h{};
+        gpu::run_frame_sync([&](Frame&) {
+            if (gpu::tex_gpu_attachment(full.t.get())) f = gpu::tex_image_extent(full.t.get());
+            if (gpu::tex_gpu_attachment(half.t.get())) h = gpu::tex_image_extent(half.t.get());
+        });
+        CHECK_EQ(f.width, aligned ? 1276u : 1280u);
+        CHECK_EQ(f.height, aligned ? 720u : 722u);
+        CHECK_EQ(h.width * 2, f.width);
+        CHECK_EQ(h.height * 2, f.height);
+        set_game_viewport_info(1120, 632, 1920, 1080, false);
+        const auto vp = scaled_game_viewport_info();
+        set_game_viewport_info(0, 0, 0, 0, false);
+        CHECK_EQ(vp.render_w, f.width);
+        CHECK_EQ(vp.render_h, f.height);
+        CHECK_EQ(vp.base_w, 1920u);
+        CHECK_EQ(vp.base_h, 1080u);
+    }
+    teardown(r);
+}
+
 NXTEST(scale_viewport_info_for_overlay) {
     nxrt::nvn::GameViewportInfo gvi;
     gvi.render_w = 1280; gvi.render_h = 720;
@@ -1437,7 +1632,7 @@ NXTEST(scale_viewport_info_for_overlay) {
     CHECK_EQ(v4k.render_h, 2160u);
     CHECK_EQ(v4k.base_w, 3840u);
     CHECK_EQ(v4k.base_h, 2160u);
-    // 1440p Quality: 1280x720 * 4/3 = 1707x960 against 2560x1440
+    // 1440p Quality: no nearby alignment without increasing the input size.
     auto v1440 = nxrt::nvn::scale_viewport_info(gvi, 4.0f / 3.0f, 4.0f / 3.0f, 1440);
     CHECK_EQ(v1440.render_w, 1707u);
     CHECK_EQ(v1440.render_h, 960u);
