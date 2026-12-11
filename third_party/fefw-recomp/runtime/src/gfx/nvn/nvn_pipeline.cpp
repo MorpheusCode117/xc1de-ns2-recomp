@@ -64,7 +64,7 @@ std::atomic<bool> g_cache_big{false};         // the file loaded at start was la
 std::map<std::pair<const ShaderInfo*, std::vector<uint32_t>>, VkShaderModule> g_variants;
 std::unordered_map<const ShaderInfo*, VkShaderModule> g_dual_src;
 std::unordered_map<const ShaderInfo*, std::pair<VkShaderModule, bool>> g_no_out;   // (module, owned by this map)      // fragment shaders with private outputs (passes without colour attachments)
-std::map<std::pair<const ShaderInfo*, size_t>, std::pair<VkShaderModule, uint32_t>> g_xfb_mod;   // vertex shaders with the captured outputs (+ how many integer attributes were patched in), their stride       // fragment shaders with the second blend source at Location 0, Index 1
+std::map<std::pair<const ShaderInfo*, uint64_t>, std::pair<VkShaderModule, uint32_t>> g_xfb_mod;   // vertex or geometry shaders with the captured outputs (+ integer attributes / GS input topology), their stride
 // One pipeline per key. `up`: a linked pipeline (nvn_gpl.cpp) that a background thread is replacing with an optimised one; the lookup swaps it in.
 struct GfxEntry {
     GraphicsKey first;
@@ -415,46 +415,52 @@ VkShaderModule shader_module(const ShaderInfo* s) {
     return m;
 }
 
-// The transform feedback variant, and on top of it the integer vertex attributes when this draw feeds any: a
-// stream-out draw still has to declare a uint input where the attribute is an integer format, or the pipeline is
-// VUID-VkGraphicsPipelineCreateInfo-Input-08733 (the transform and the attribute patch touch different things, so
-// both apply).
-static const std::pair<VkShaderModule, uint32_t>& xfb_variant(const ShaderInfo* vs, const std::vector<SpvIntSlot>& ints) {
+// The transform feedback variant (vertex or geometry stage), with GS input topology patched first when needed and integer
+// vertex attributes layered on top for vertex stages (VUID-VkGraphicsPipelineCreateInfo-Input-08733).
+static const std::pair<VkShaderModule, uint32_t>& xfb_variant(const ShaderInfo* stage, const std::vector<SpvIntSlot>& ints, uint32_t gs_topo = 0xffu) {
     std::lock_guard<std::recursive_mutex> lk(g_module_mu);
-    const auto key = std::make_pair(vs, ints.size());
+    const uint64_t variant_key = (static_cast<uint64_t>(gs_topo) << 32) | static_cast<uint64_t>(ints.size());
+    const auto key = std::make_pair(stage, variant_key);
     auto it = g_xfb_mod.find(key);
     if (it != g_xfb_mod.end()) return it->second;
+    const std::vector<uint32_t>* base = &stage->spirv;
+    std::vector<uint32_t> topo_words;
+    if (stage->stage == ShaderStage::Geometry && gs_topo != 0xffu && spirv_gs_input_topology(*base, gs_topo, topo_words)) {
+        NXLOG_I(kTag, "%s: geometry input topology rewritten for VkPrimitiveTopology %u (%zu words, xfb)", stage->hash.c_str(), gs_topo, topo_words.size());
+        base = &topo_words;
+    }
     std::vector<uint32_t> patched;
     std::vector<SpvXfbOutput> lay;
     uint32_t stride = 0;
     VkShaderModule m = VK_NULL_HANDLE;
-    if (spirv_add_xfb(vs->spirv, patched, &lay, &stride)) {
+    if (spirv_add_xfb(*base, patched, &lay, &stride)) {
         if (!ints.empty()) {
             std::vector<uint32_t> with_int;
             if (spirv_int_attributes(patched, ints, with_int)) {
                 patched.swap(with_int);
             } else {
                 NXLOG_W(kTag, "%s: the integer vertex attributes could not be patched into the transform feedback variant",
-                        vs->hash.c_str());
+                        stage->hash.c_str());
             }
         }
         if (const char* dump = std::getenv("NXRT_NVN_DUMP_XFB")) {
-            if (FILE* f = std::fopen((std::string(dump) + "/xfb_" + vs->hash + ".spv").c_str(), "wb")) {
+            if (FILE* f = std::fopen((std::string(dump) + "/xfb_" + stage->hash + ".spv").c_str(), "wb")) {
                 std::fwrite(patched.data(), 4, patched.size(), f);
                 std::fclose(f);
             }
         }
-        m = create_module(patched, vs->hash.c_str());
+        m = create_module(patched, stage->hash.c_str());
         std::string desc;
         for (const SpvXfbOutput& o : lay) desc += " loc" + std::to_string(o.location) + "x" + std::to_string(o.components) + "@" + std::to_string(o.offset);
-        NXLOG_I(kTag, "%s: transform feedback variant, %u bytes per vertex:%s", vs->hash.c_str(), stride, desc.c_str());
+        NXLOG_I(kTag, "%s: transform feedback variant (%s), %u bytes per vertex:%s", stage->hash.c_str(),
+                stage->stage == ShaderStage::Geometry ? "gs" : "vs", stride, desc.c_str());
     } else {
-        NXLOG_W(kTag, "%s: no transform feedback variant could be made (no Location outputs?)", vs->hash.c_str());
+        NXLOG_W(kTag, "%s: no transform feedback variant could be made (no Location outputs?)", stage->hash.c_str());
     }
     return g_xfb_mod.emplace(key, std::make_pair(m, stride)).first->second;
 }
 
-uint32_t xfb_stride(const ShaderInfo* vs) { return vs ? xfb_variant(vs, {}).second : 0; }
+uint32_t xfb_stride(const ShaderInfo* stage, uint32_t gs_topo) { return stage ? xfb_variant(stage, {}, gs_topo).second : 0; }
 
 static VkShaderModule no_output_module(const ShaderInfo* fs) {
     std::lock_guard<std::recursive_mutex> lk(g_module_mu);
@@ -1013,8 +1019,15 @@ bool resolve_stage_modules(const GraphicsKey& key, StageModules* out) {
     const std::vector<SpvIntSlot> int_slots = key_int_slots(key);
     for (int i = 0; i < 3; ++i) {
         if (!key.stage[i]) continue;
-        if (key.xfb && i != 0) continue;     // stream-out draws run the vertex stage only
         if (key.xfb) {
+            if (i == 1) continue;     // stream-out draws run pre-rasterization stages only (VS, plus GS when bound)
+            if (key.stage[2]) {
+                VkShaderModule m = (i == 2) ? xfb_variant(key.stage[2], {}, key.topology).first
+                                            : producer_module(key.stage[0], key.stage[2], int_slots);
+                if (!m) return false;
+                out->m[i] = m;
+                continue;
+            }
             VkShaderModule m = xfb_variant(key.stage[0], int_slots).first;
             if (!m) return false;
             out->m[0] = m;
