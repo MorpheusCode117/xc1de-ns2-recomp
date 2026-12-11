@@ -484,6 +484,23 @@ def patch_nso_bytes(nso_bytes: bytes, records: list[tuple[int, bytes]], mod_name
                 placed = True
                 break
         if not placed:
+            # Allow code-cave patches into the page padding after a segment (mapped with the segment on hardware)
+            # without encroaching on the next segment.
+            starts = sorted(s[0] for s in segs)
+            for seg in segs:
+                moff, dsize, buf = seg
+                page_end = (moff + dsize + 0xFFF) & ~0xFFF
+                nxt = min((s for s in starts if s > moff), default=page_end)
+                limit = min(nxt, page_end)
+                if moff <= mem_off and end_off <= limit:
+                    if end_off > moff + dsize:
+                        buf.extend(b"\0" * (end_off - moff - dsize))
+                        seg[1] = end_off - moff
+                    rel = mem_off - moff
+                    buf[rel : rel + len(payload)] = payload
+                    placed = True
+                    break
+        if not placed:
             raise ValueError(f"{mod_name}: patch [0x{nso_off:x}..0x{nso_off + len(payload):x}) does not fit any NSO segment")
 
     # Rebuild uncompressed NSO0 (clear LZ4 flags bits 0..2, keep segment hash check flags bits 3..5 + updated digests).
