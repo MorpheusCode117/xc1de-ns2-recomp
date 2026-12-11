@@ -135,6 +135,11 @@ The game's own data (ExeFS, RomFS, add-on content) always comes from your `.nup`
 * **`Goldoire/fefw-recomp`** *(upstream repository no longer available)*: base Switch runtime, NVN → Vulkan replay and shader pipeline; the vendored fork, with its patch log, is kept in [`third_party/fefw-recomp/`](third_party/fefw-recomp/MODIFICATIONS.md)
 * **[capibawa/nxnative](https://github.com/capibawa/nxnative/tree/xc2-ns2-profile)** (`xc2-ns2-profile` branch): launch switches, host media patterns and the Opus HLE ported into `xc1de/src/opus301.cpp` (MIT, see [LICENSE.nxnative.MIT](LICENSE.nxnative.MIT))
 * **[AksharDP/xc2-recomp](https://github.com/AksharDP/xc2-recomp)** and **[zortos293/Lichii](https://github.com/zortos293/Lichii)**: address and reference findings credited by the XC2 project
+* **[KazimeirzOdnowiciel](https://github.com/KazimeirzOdnowiciel)**: author of the XC3 pull requests replayed on this project (code-cave exefs patches, stream-out fixes, `programs.bin` at setup, native HDR)
+* **[oakosb/xc3-ns2-recomp](https://github.com/oakosb/xc3-ns2-recomp)**: an XC3 recompilation on the same runtime family, followed for fixes that also apply here
+* **[metrist38/fefw-recomp](https://github.com/metrist38/fefw-recomp)**: the *Fire Emblem: Fortune's Weave* recompilation built on the same runtime base; its fixes are followed and compared
+* **[Cybermoon14/xc3-ns2-recomp](https://github.com/Cybermoon14/xc3-ns2-recomp)** and **[Duck912/xcde-ns2-recomp](https://github.com/Duck912/xcde-ns2-recomp)**: independent Xenoblade recompilations, read for ideas and cross-checks
+* **[Ivanprestef2/Monado-Reborn9](https://github.com/Ivanprestef2/Monado-Reborn9)**: related project
 * **Ryujinx** (MIT): Maxwell shader translator behind the shader tooling
 * **Vendored libraries**: SDL3, Vulkan-Headers, VMA, dav1d, FFmpeg, Dear ImGui and others, listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
