@@ -2044,9 +2044,10 @@ Texture* feedback_clone(Texture* t) {
     fe.last = F ? F->serial : 0;
     Ref<Texture>& c = fe.tex;
     g_fb_clone_n.store(static_cast<int64_t>(g_fb_clone.size()), std::memory_order_relaxed);
+    const VkFormat want_fmt = tex_vk_format(t);
     if (c && (c->b.width != t->b.width || c->b.height != t->b.height || c->b.depth != t->b.depth || c->fmt != t->fmt || c->levels != t->levels || c->layers != t->layers ||
-              (c->gpu && tex_scale(c.get()) != tex_scale(t)))) {
-        c = Ref<Texture>();                                 // the game made another texture at this address
+              (c->gpu && (tex_scale(c.get()) != tex_scale(t) || tex_vk_format(c.get()) != want_fmt)))) {
+        c = Ref<Texture>();                                 // the game made another texture at this address (or promoted it to HDR float16)
         g_fb_valid.erase(t);
     }
     if (!c) {
@@ -2061,7 +2062,11 @@ Texture* feedback_clone(Texture* t) {
         static uint32_t next_id = 0x7f000000;
         n->id = next_id++;
     }
-    return tex_gpu_scaled(c.get(), tex_scale(t)) ? c.get() : nullptr;
+    if (!tex_gpu_scaled(c.get(), tex_scale(t))) return nullptr;
+    if (want_fmt == VK_FORMAT_R16G16B16A16_SFLOAT && tex_vk_format(c.get()) != want_fmt) {
+        if (!F || !tex_promote_float(c.get(), *F, "feedback clone")) return nullptr;
+    }
+    return c.get();
 }
 
 void feedback_prepare(const ProgLayout& pl) {
@@ -2191,6 +2196,7 @@ void feedback_prepare(const ProgLayout& pl) {
             g_fb_use[r.tex] = c;
             continue;
         }
+        if (tex_vk_format(r.tex) != tex_vk_format(c)) continue;
         end_pass();
         tex_ensure_current(r.tex, *F);                                    // storage the game wrote since the image was made reaches the copy too
         tex_transition(r.tex, *F, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);   // the next pass moves it back to the attachment layout and loads it
@@ -2295,6 +2301,7 @@ void vol3d_prepare(const ProgLayout& pl) {
             e.copied = UINT64_MAX;
         }
         if (!tex_gpu_scaled(c.get(), tex_scale(r.tex))) continue;
+        if (tex_vk_format(r.tex) != tex_vk_format(c.get())) continue;
         const uint64_t serial = F ? F->serial : 0;
         if (e.copied != serial || r.tex->cpu_dirty.load()) {
             out_texture_read(r.tex);
