@@ -2230,7 +2230,8 @@ def step_shaders_package(r, repo, install, py, jobs):
             progress(line)
 
         blocks = install / "build" / "shader-blocks"
-        ex = [str(py), str(extractor), "--romfs", str(romfs), "--out", str(blocks), "--jobs", str(n)]
+        programs_out = spirv.parent / "programs.bin"
+        ex = [str(py), str(extractor), "--romfs", str(romfs), "--out", str(blocks), "--programs", str(programs_out), "--jobs", str(n)]
         if dlc_romfs.is_dir():
             ex[4:4] = ["--romfs", str(dlc_romfs)]
         r.note_progress("reading the game's shaders")

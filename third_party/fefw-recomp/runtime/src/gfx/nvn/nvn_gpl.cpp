@@ -1196,7 +1196,8 @@ bool gpl_prepare(const PrepareOptions& o, PrepareResult* res) {
                 const ShaderInfo* vs = shader_cache().load_stub(hex16(ph.vs));
                 const ShaderInfo* fs = shader_cache().load_stub(hex16(ph.fs));
                 const ShaderInfo* gs = ph.gs ? shader_cache().load_stub(hex16(ph.gs)) : nullptr;
-                if (!vs || !fs || (ph.gs && !gs)) {
+                if (!vs || !fs || (ph.gs && !gs) || vs->stage != ShaderStage::Vertex || fs->stage != ShaderStage::Fragment ||
+                    (gs && gs->stage != ShaderStage::Geometry)) {
                     missing.fetch_add(1);
                 } else {
                     mine.push_back(vs); mine.push_back(fs);

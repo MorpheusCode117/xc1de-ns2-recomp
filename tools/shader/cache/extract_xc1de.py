@@ -67,6 +67,7 @@ def blobs(path):
             while pos >= 0:
                 if pos + 0x30 <= size:
                     kind, unc, comp = struct.unpack_from("<III", mm, pos + 4)
+                    # zlib records only (kind 1): zstd ones (kind 3) decode to blocks with the wrong stage (XC3 finding)
                     if kind == 1 and 0 < comp <= size - pos - 0x30 and 0 < unc <= (1 << 30):
                         try:
                             data = zlib.decompress(mm[pos + 0x30:pos + 0x30 + comp])
@@ -101,10 +102,19 @@ def load_known(path):
 def main(argv):
     ap = argparse.ArgumentParser(description="Extract the NVN2 shader blocks of an XC1 DE romfs.")
     ap.add_argument("--romfs", action="append", required=True, help="a romfs folder (repeat for the DLC romfs)")
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--out", default="", help="folder for code/ctrl pairs and manifest.tsv (required unless --programs-only)")
+    ap.add_argument("--programs", default="", help="optional output path for paired MPRPRG01 programs.bin")
+    ap.add_argument("--programs-only", action="store_true", help="only write --programs without writing code/ctrl blocks")
     ap.add_argument("--known", default="", help="results.tsv of a cache, or a folder of code_*.bin, for a coverage line")
     ap.add_argument("--jobs", type=int, default=0)
     a = ap.parse_args(argv)
+
+    if a.programs_only and not a.programs:
+        print("ERROR: --programs-only requires --programs", file=sys.stderr)
+        return 2
+    if not a.programs_only and not a.out:
+        print("ERROR: --out is required unless --programs-only is set", file=sys.stderr)
+        return 2
 
     roots = [r for r in a.romfs if os.path.isdir(r)]
     if not roots:
@@ -114,13 +124,15 @@ def main(argv):
     if not files:
         print("ERROR: no candidate files under the romfs folders", file=sys.stderr)
         return 3
-    os.makedirs(a.out, exist_ok=True)
+    if not a.programs_only:
+        os.makedirs(a.out, exist_ok=True)
     known = load_known(a.known)
     print("files to scan: %d   known ids: %d" % (len(files), len(known)), flush=True)
 
     stat = collections.Counter()
     seen = set()
     rows = []
+    prog_by_file = []
     lock = threading.Lock()
     t0 = time.time()
     state = {"done": 0, "mark": 2000}
@@ -128,24 +140,30 @@ def main(argv):
     def scan(idx_path):
         idx, path = idx_path
         local = []
+        local_progs = []
         groups = 0
         ndsr = 0
         for data in blobs(path):
-            g, nr, _nb, entries, _progs = ee.parse_record(data)
+            g, nr, _nb, entries, progs = ee.parse_record(data)
             groups += g
             ndsr += nr
             local.extend(entries)
+            if progs:
+                local_progs.extend(progs)
         fresh = []
         with lock:
             stat["groups"] += groups
             stat["ndsr"] += ndsr
             stat["blocks"] += len(local)
+            if local_progs:
+                prog_by_file.append((idx, local_progs))
             for seq, (code, ctrl, h, row) in enumerate(local):
                 if h in seen:
                     continue
                 seen.add(h)
-                fresh.append((h, code, ctrl))
-                rows.append(((idx, seq), row))
+                if not a.programs_only:
+                    fresh.append((h, code, ctrl))
+                    rows.append(((idx, seq), row))
             state["done"] += 1
             if state["done"] >= state["mark"]:
                 print("  %d/%d files  %.0fs  distinct=%d" % (state["done"], len(files), time.time() - t0, len(seen)), flush=True)
@@ -160,15 +178,30 @@ def main(argv):
     with ThreadPoolExecutor(max_workers=workers) as ex:
         list(ex.map(scan, list(enumerate(files))))
 
-    rows.sort(key=lambda item: item[0])
-    with open(os.path.join(a.out, "manifest.tsv"), "w", encoding="utf-8", newline="\n") as man:
-        man.write(ee.MANIFEST_COLUMNS)
-        for _, row in rows:
-            man.write(row)
+    if not a.programs_only:
+        rows.sort(key=lambda item: item[0])
+        with open(os.path.join(a.out, "manifest.tsv"), "w", encoding="utf-8", newline="\n") as man:
+            man.write(ee.MANIFEST_COLUMNS)
+            for _, row in rows:
+                man.write(row)
+
+    prog_list = []
+    if a.programs:
+        prog_seen = set()
+        prog_by_file.sort(key=lambda item: item[0])
+        for _, progs in prog_by_file:
+            for triple in progs:
+                if triple not in prog_seen:
+                    prog_seen.add(triple)
+                    prog_list.append(triple)
+        if prog_list:
+            ee.write_programs_bin(a.programs, prog_list)
 
     print("done %.0fs" % (time.time() - t0))
     print("  groups   : %d   ndsr containers: %d" % (stat["groups"], stat["ndsr"]))
-    print("  blocks   : %d   distinct: %d   -> %s" % (stat["blocks"], len(seen), a.out))
+    print("  blocks   : %d   distinct: %d%s" % (stat["blocks"], len(seen), "" if a.programs_only else "   -> %s" % a.out))
+    if a.programs:
+        print("  programs : %d paired (vs, fs, gs)   -> %s" % (len(prog_list), a.programs))
     if known:
         hit = len(known & seen)
         print("  coverage : %d of %d shaders a real session asked for are in this scan (%.1f%%)"
