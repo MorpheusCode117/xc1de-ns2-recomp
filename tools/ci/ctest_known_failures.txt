@@ -38,3 +38,5 @@ gfx_nvn_prewarm
 gfx_nvn_shaderint
 gfx_nvn_subgroup
 gfx_platform
+# prewarm_detach starts a real Vulkan device to test that workers survive CRT exit (seen on the first XC1 run, 2026-12-12). It passes on a PC with a GPU.
+prewarm_detach

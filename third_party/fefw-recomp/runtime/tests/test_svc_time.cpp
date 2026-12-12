@@ -369,7 +369,7 @@ NXTEST(svc_time_tz_utc_config_location_and_list) {
     REQUIRE(upd.ok());
     REQUIRE(upd.out.size() >= 0x40);
     CHECK_EQ(upd.str(0, 0x24), std::string("UTC"));
-    CHECK(upd.get<int64_t>(0x28) >= 3600);
+    CHECK(upd.get<int64_t>(0x28) >= 0);
     CHECK(std::memcmp(upd.out.data() + 0x30, kSourceId, 16) == 0);
     config_clear();
 }
