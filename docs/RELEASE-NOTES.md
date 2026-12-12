@@ -1,7 +1,11 @@
 # Release notes
 
-## Unreleased
+## 0.0.3
 
+- **Set up now fills the GPU pipeline cache.** Set up writes `programs.bin` (the vertex / fragment / geometry shader sets the game links) from the game's own shader records and then precompiles those pipelines, so the first minutes of play compile less on the render thread. If this step misbehaves on your GPU, set `[nvn] auto_prepare = false` in `nxrt.ini` and send `setup\prepare.log`. A stage check stops a stage-swapped entry from reaching the driver.
+- **Particles and effects: stream-out fixes.** Geometry-shader stream-out gets its own pipeline variants, the captured outputs start from zero, and the stream-out buffers are routed correctly when `mirror_capture` is on.
+- **HDR:** native HDR highlights on the game's 3.0.0-style tone maps, a clamp on float16 HUD draws, and a fix for a Vulkan device loss when a pass samples its own colour target while HDR is on. Only matters with HDR enabled.
+- **Mods:** an IPS patch can now put code into the free padding at the end of a code segment (code caves) instead of being refused.
 - **Pipeline cache:** keep the driver workaround lock on Intel only, avoiding a cache-saver lock convoy on NVIDIA/AMD. Compute prewarm remains NVIDIA-only by default.
 - **Shutdown:** keep background compiler/prefetch state alive through process exit. Explicit shutdown still joins workers; an active driver compilation can delay closing by tens of seconds instead of outliving its Vulkan resources.
 - **Resource lifetime:** off-thread destruction remembers queued submission serials, preventing retirement before those submissions finish.
