@@ -1,0 +1,145 @@
+name: Check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Read-only token, no secrets, no game data: this workflow only compiles and tests what is in the repository.
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-tests:
+    name: Python tests and game-data guard
+    # The Windows jobs use a fixed image on purpose: windows-latest moves to a new Visual Studio and a new LLVM
+    # without notice. windows-2022 has Visual Studio 2022 17.14 and LLVM 20, which the runtime builds with.
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: No game data in the tree
+        run: python tools/ci/check_no_game_data.py
+      - name: Python tests
+        run: python -m unittest discover -s tools/tests -p "test_*.py" -v
+
+  runtime-tests:
+    name: Runtime build and tests
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Does this change touch the runtime?
+        id: scope
+        shell: pwsh
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # Anything not listed here (including a failed diff) runs the build.
+          $run = 'true'
+          if ($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch' -and $env:BASE_SHA -notmatch '^0+$') {
+            $files = git diff --name-only $env:BASE_SHA HEAD
+            if ($LASTEXITCODE -eq 0 -and $files) {
+              $other = $files | Where-Object { $_ -notmatch '^(docs/|launcher/|licenses/|\.github/ISSUE_TEMPLATE/)' -and $_ -notmatch '\.md$' }
+              if (-not $other) { $run = 'false' }
+            }
+          }
+          "run=$run" >> $env:GITHUB_OUTPUT
+          if ($run -eq 'false') { 'Docs, launcher or templates only: the runtime build and tests are skipped.' }
+      - name: Toolchain
+        if: steps.scope.outputs.run == 'true'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { choco install ninja -y --no-progress }
+          clang-cl --version
+          cmake --version
+          ninja --version
+      - name: sccache
+        if: steps.scope.outputs.run == 'true'
+        shell: pwsh
+        # Pinned release, checked against its published SHA-256. build.ps1 uses sccache on its own when it is on PATH.
+        run: |
+          $v = 'v0.21.0'
+          $zip = Join-Path $env:RUNNER_TEMP 'sccache.zip'
+          Invoke-WebRequest "https://github.com/mozilla/sccache/releases/download/$v/sccache-$v-x86_64-pc-windows-msvc.zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '1A2B19E68170CE500784A9D252C2A63EECA37FE5649BCCB6A6BC681072241A34') { throw 'sccache download does not match the pinned hash' }
+          Expand-Archive $zip (Join-Path $env:RUNNER_TEMP 'sccache-bin')
+          Join-Path $env:RUNNER_TEMP "sccache-bin\sccache-$v-x86_64-pc-windows-msvc" >> $env:GITHUB_PATH
+          "SCCACHE_DIR=$env:RUNNER_TEMP\sccache-cache" >> $env:GITHUB_ENV
+          "SCCACHE_CACHE_SIZE=3G" >> $env:GITHUB_ENV
+      - name: Compiler cache
+        if: steps.scope.outputs.run == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\sccache-cache
+          key: sccache-${{ runner.os }}-${{ github.sha }}
+          restore-keys: sccache-${{ runner.os }}-
+      - name: Build
+        if: steps.scope.outputs.run == 'true'
+        shell: pwsh
+        # The ASTC to BC7 transcoder needs third-party sources that are not in the repository; the tests do not need it.
+        run: |
+          & third_party/fefw-recomp/runtime/scripts/build.ps1 -Jobs 4 -CMakeArgs ' -DNXRT_ASTC2BC7=OFF'
+          exit $LASTEXITCODE
+      - name: Test (everything except the known failures)
+        if: steps.scope.outputs.run == 'true'
+        shell: pwsh
+        # Report-only until the first runs show which groups pass on a runner without a GPU; then remove this line.
+        # A failed build above still fails the job.
+        continue-on-error: true
+        run: |
+          $known = Get-Content tools/ci/ctest_known_failures.txt | Where-Object { $_ -and -not $_.StartsWith('#') }
+          $re = '^(' + ($known -join '|') + ')$'
+          $rt = Join-Path $PWD 'third_party/fefw-recomp/runtime'
+          cmd /c "call ""$rt\scripts\env.cmd"" && ctest --test-dir ""$rt\build\release"" -E ""$re"" --output-on-failure --timeout 120"
+          exit $LASTEXITCODE
+      - name: Known failures (reported only)
+        if: steps.scope.outputs.run == 'true'
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $known = Get-Content tools/ci/ctest_known_failures.txt | Where-Object { $_ -and -not $_.StartsWith('#') }
+          $re = '^(' + ($known -join '|') + ')$'
+          $rt = Join-Path $PWD 'third_party/fefw-recomp/runtime'
+          cmd /c "call ""$rt\scripts\env.cmd"" && ctest --test-dir ""$rt\build\release"" -R ""$re"" --timeout 120"
+          exit 0
+      - name: Compiler cache statistics
+        if: always() && steps.scope.outputs.run == 'true'
+        shell: pwsh
+        continue-on-error: true
+        run: sccache --show-stats
+
+  launcher:
+    name: Launcher (frontend build and Rust tests)
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - name: Frontend
+        working-directory: launcher
+        run: |
+          npm ci
+          npm run build
+      - name: Rust tests
+        working-directory: launcher/src-tauri
+        # Two tests of the update path start helper processes and stay stuck on some Windows setups (seen on a developer PC,
+        # not yet on a runner): they are skipped until someone has looked at why. Remove the skips to run them.
+        run: cargo test -- --skip an_app_that_cannot_be_removed_leaves_the_flat_copy_running --skip layout_migration_failure_leaves_the_flat_install_alone

@@ -1,0 +1,5 @@
+# Files that look like game data to tools/ci/check_no_game_data.py but are not: one repo-relative path per line.
+# Add a path only after checking it is not derived from the game.
+
+# Source Han Sans (SIL OFL 1.1), the font bundled for the overlay
+third_party/fefw-recomp/runtime/assets/fonts/SourceHanSansSC-Regular.otf

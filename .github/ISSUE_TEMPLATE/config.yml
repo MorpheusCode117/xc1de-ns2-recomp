@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Troubleshooting guide
+    url: https://github.com/MorpheusCode117/xc1de-ns2-recomp/blob/main/docs/TROUBLESHOOTING.md
+    about: Common setup and start-up problems and their fixes.

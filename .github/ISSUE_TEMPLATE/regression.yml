@@ -1,0 +1,71 @@
+name: Regression
+description: It worked in an earlier version and is broken now
+title: "[Regression] "
+labels: ["regression"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks. Knowing the last version that worked is the most useful thing you can give us.
+        Never attach game files, keys or dumps. Saves are fine if they help reproduce the problem.
+  - type: input
+    id: good
+    attributes:
+      label: Last version that worked
+      placeholder: "0.0.1"
+    validations:
+      required: true
+  - type: input
+    id: bad
+    attributes:
+      label: First version that is broken
+      placeholder: "0.0.2"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: GPU model and driver version, CPU, RAM, Windows version.
+    validations:
+      required: true
+  - type: textarea
+    id: settings
+    attributes:
+      label: Settings that may matter
+      description: Upscaler (TAAU, FSR, DLSS), render quality, lock render size, HDR mode, fps target, anything else you changed in `nxrt.ini` or `controls.ini`.
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What changed
+      description: What worked before and what happens now. Say whether it is every time or only sometimes.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Logs
+      description: |
+        Drag and drop the logs of the broken version (`work/logs/play-*.log`, `.err.txt`), and of the working one if you still have it, or paste the relevant part.
+        Zip large logs. **Attached files are public: open them first and replace your Windows user name in every path with `<user>`.**
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before sending
+      options:
+        - label: I searched the existing issues.
+          required: true
+        - label: I replaced my Windows user name in the logs and screenshots with `<user>`.
+          required: true
+        - label: I am not attaching game files, keys or dumps.
+          required: true

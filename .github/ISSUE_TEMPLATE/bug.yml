@@ -1,0 +1,64 @@
+name: Bug report
+description: Something does not work (crash, black screen, wrong picture, setup failure)
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. If it worked in an earlier version, use **Regression** instead.
+        Never attach game files, keys or dumps. Saves are fine if they help reproduce the problem.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The version shown in the launcher, and whether it is the official release from this repository.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: GPU model and driver version, CPU, RAM, Windows version.
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: Describe the problem. A screenshot helps for visual bugs.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What you did, in order, from the start of the game or the setup.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: false
+  - type: textarea
+    id: log
+    attributes:
+      label: Logs
+      description: |
+        Drag and drop `work/logs/play-*.log` and its `.err.txt` (or `setup/setup.log` for a setup failure) here, or paste the relevant part.
+        Zip large logs. **Attached files are public: open them first and replace your Windows user name in every path with `<user>`.**
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before sending
+      options:
+        - label: I searched the existing issues.
+          required: true
+        - label: I replaced my Windows user name in the log and screenshots with `<user>`.
+          required: true
+        - label: I am not attaching game files, keys or dumps.
+          required: true

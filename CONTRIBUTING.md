@@ -27,7 +27,7 @@ See [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) and [docs/BUILD.md](docs/BUILD.md
 ## Before you open a pull request
 
 - Read [docs/INVARIANTS.md](docs/INVARIANTS.md).
-- **Never commit game-derived data**: no NSO, RomFS or add-on content, lifted C++, compiled objects or binaries, shader caches, keys or saves. Check `git status` before you commit.
+- **Never commit game-derived data**: no NSO, RomFS or add-on content, lifted C++, compiled objects or binaries, shader caches, keys or saves. `tools/ci/check_no_game_data.py` checks it, and the pull request check runs it.
 - One change per pull request and one atomic commit per change, so each can be reviewed, tested and reverted alone. Commit messages are one short line in English.
 - If you modify anything under `third_party/fefw-recomp/`, add a row to [third_party/fefw-recomp/MODIFICATIONS.md](third_party/fefw-recomp/MODIFICATIONS.md) (GPL-3.0 requires it).
 - Add a test for the behaviour you change when it can run without the game (`python -m unittest discover -s tools/tests -p "test_*.py"`; the runtime has its own ctest suite), and run the tests of what you touched.

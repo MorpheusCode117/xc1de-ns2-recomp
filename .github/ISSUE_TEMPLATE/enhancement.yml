@@ -1,0 +1,51 @@
+name: Enhancement
+description: Suggest an improvement or a new option
+title: "[Enhancement] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Requests are read, but they are looked at after the open bugs and are not a promise.
+        For something that is broken, use **Bug report** or **Regression**.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Graphics or upscaling
+        - Performance
+        - Input or controls
+        - Launcher or setup
+        - Audio or video
+        - Mods or patches
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What do you want to do that you cannot do today, or that is awkward?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you propose
+      description: How it could work. Keep it short; screenshots or references are welcome.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or workarounds you tried
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before sending
+      options:
+        - label: I searched the existing issues.
+          required: true
