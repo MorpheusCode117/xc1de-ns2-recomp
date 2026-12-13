@@ -338,6 +338,53 @@ static bool xc1de_main_sites_enabled() {
     return on;
 }
 
+// Launch diagnostics and the [nvn] defaults, applied on every build of main before anything else is armed. They used to sit in
+// arm_frame_rate, which only runs with the XC1DE main sites, so XC1 DE NS2 ran without them (mirror_capture off, snapshots on, no
+// present lead). With them and a present lead, a 120 fps run on a 24 GB card went from 72-100 to ~111 fps mean (1% low ~40 -> ~75) on 2026-12-09.
+static void apply_launch_defaults() {
+    // [nvn] mirror_capture gives every submission the buffer bytes of its own submit call, so the GPU no longer reads guest memory
+    // live. It needs whole-pool copies in video memory, so it is "auto": on when the copies' budget can hold them (a 16 GB card, not
+    // a 12 GB one, an APU or a Steam Deck), and then A7's per-draw instance snapshots are off. Settings the player made win.
+    // A stamp the log can be checked against: with two ways to build the runtime (this exe or the package's xc1de_rt.dll),
+    // "which binary ran" decided several tests on 2026-11-21. XC1DE_BUILD_STAMP is the tag and commit the build came from
+    // (see the top of this file); the media model below still needs its own bump whenever film/decode changes.
+    NXLOG_I("xc1de", "build stamp: %s media (end of stream is a separate output; the placeholder track ends with the picture)",
+            XC1DE_BUILD_STAMP);
+    // The NXRT_* switches this run got, one line, so a log says which launch chain produced it. 2026-11-26: a dev
+    // profile that had lost NXRT_NVN_EARLYZ_FS=auto looked like a rendering regression in the code, and nothing in the
+    // log said the switch was missing. Paths are left out (they are long and say nothing about behaviour).
+    {
+        std::string switches;
+        if (LPCH block = ::GetEnvironmentStringsA()) {
+            for (const char* e = block; *e; e += std::strlen(e) + 1) {
+                if (std::strncmp(e, "NXRT_", 5) != 0) continue;
+                const char* eq = std::strchr(e, '=');
+                if (!eq) continue;
+                const std::string key(e, static_cast<std::size_t>(eq - e));
+                if (key == "NXRT_NVN_SHADER_CACHE" || key == "NXRT_FS_ROMFS" || key == "NXRT_FS_SAVE_DIR" ||
+                    key == "NXRT_AOC_DIR" || key == "NXRT_NVN_DUMP_MISSING" || key == "NXRT_INI" ||
+                    key == "NXRT_DLSS_HOT_FILE" || key == "NXRT_NVN_SKIP_FS_FILE" || key == "NXRT_NVN_HOT_STATE_FILE")
+                    continue;   // paths
+                if (!switches.empty()) switches += ' ';
+                switches += e;
+            }
+            ::FreeEnvironmentStringsA(block);
+        }
+        NXLOG_I("xc1de", "launch switches: %s", switches.empty() ? "(none)" : switches.c_str());
+    }
+    if (!nxrt::config_has("nvn", "mirror_capture")) nxrt::config_set("nvn", "mirror_capture", "auto");
+    if (!nxrt::config_has("nvn", "snapshot_instances")) nxrt::config_set("nvn", "snapshot_instances", "auto");
+    // Off for now: with the guest a frame ahead of the replay, evenly spaced black lines flash over the picture (DLSS at 4K, about
+    // one frame in ten on the title screen; none with it off). Set explicitly, because the runtime's own default is 1.
+    if (!nxrt::config_has("nvn", "present_ahead")) nxrt::config_set("nvn", "present_ahead", "0");
+    // The effects' particle updates (vertex shaders writing storage) stay in the capture's copy: written back, their whole ranges
+    // went over the CPU's next-frame words and the waterfall mist blinked (nvn_replay.cpp, [nvn] mirror_gfx_storage_writeback).
+    if (!nxrt::config_has("nvn", "mirror_gfx_storage_writeback")) nxrt::config_set("nvn", "mirror_gfx_storage_writeback", "0");
+    if (!nxrt::config_has("nvn", "early_fragment_tests")) nxrt::config_set("nvn", "early_fragment_tests", "early");
+    NXLOG_I("xc1de", "present_ahead = %s ([nvn] present_ahead overrides this default)",
+            nxrt::config_get_str("nvn", "present_ahead", "").c_str());
+}
+
 // Module bases, filled from the table the exe hands over. File scope because the hook callbacks below are plain
 // function pointers and cannot capture anything.
 static uint64_t g_main_base = 0, g_sdk_base = 0, g_rtld_base = 0;
@@ -1428,48 +1475,6 @@ static void arm_manual_exposure_ring_fix_301(uint64_t main_base) {
 
 static void arm_frame_rate(uint64_t main_base) {
     const int64_t fps = nxrt::config_get_int("xc1de", "fps", 0);
-    // [nvn] present_ahead (HANDOVER 61): the guest used to be kept from leading the replay because it rewrote data the GPU was
-    // still reading (torn / scrambled parts of the picture). [nvn] mirror_capture gives every submission the buffer bytes of its own
-    // submit call and the GPU no longer reads guest memory live, so the guest may lead by one frame: replay and game overlap, which
-    // is what holds 60 fps. The capture needs whole-pool copies in video memory, so all three are "auto": the runtime turns the
-    // capture on when the copies' budget can hold them (a 16 GB card, not a 12 GB one, an APU or a Steam Deck), and then leads by one
-    // frame without A7's per-draw instance snapshots; otherwise all stays as it was (no lead, snapshots on). Settings the player made win.
-    // A stamp the log can be checked against: with two ways to build the runtime (this exe or the package's xc1de_rt.dll),
-    // "which binary ran" decided several tests on 2026-11-21. XC1DE_BUILD_STAMP is the tag and commit the build came from
-    // (see the top of this file); the media model below still needs its own bump whenever film/decode changes.
-    NXLOG_I("xc1de", "build stamp: %s media (end of stream is a separate output; the placeholder track ends with the picture)",
-            XC1DE_BUILD_STAMP);
-    // The NXRT_* switches this run got, one line, so a log says which launch chain produced it. 2026-11-26: a dev
-    // profile that had lost NXRT_NVN_EARLYZ_FS=auto looked like a rendering regression in the code, and nothing in the
-    // log said the switch was missing. Paths are left out (they are long and say nothing about behaviour).
-    {
-        std::string switches;
-        if (LPCH block = ::GetEnvironmentStringsA()) {
-            for (const char* e = block; *e; e += std::strlen(e) + 1) {
-                if (std::strncmp(e, "NXRT_", 5) != 0) continue;
-                const char* eq = std::strchr(e, '=');
-                if (!eq) continue;
-                const std::string key(e, static_cast<std::size_t>(eq - e));
-                if (key == "NXRT_NVN_SHADER_CACHE" || key == "NXRT_FS_ROMFS" || key == "NXRT_FS_SAVE_DIR" ||
-                    key == "NXRT_AOC_DIR" || key == "NXRT_NVN_DUMP_MISSING" || key == "NXRT_INI" ||
-                    key == "NXRT_DLSS_HOT_FILE" || key == "NXRT_NVN_SKIP_FS_FILE" || key == "NXRT_NVN_HOT_STATE_FILE")
-                    continue;   // paths
-                if (!switches.empty()) switches += ' ';
-                switches += e;
-            }
-            ::FreeEnvironmentStringsA(block);
-        }
-        NXLOG_I("xc1de", "launch switches: %s", switches.empty() ? "(none)" : switches.c_str());
-    }
-    if (!nxrt::config_has("nvn", "mirror_capture")) nxrt::config_set("nvn", "mirror_capture", "auto");
-    if (!nxrt::config_has("nvn", "snapshot_instances")) nxrt::config_set("nvn", "snapshot_instances", "auto");
-    if (!nxrt::config_has("nvn", "present_ahead")) nxrt::config_set("nvn", "present_ahead", "auto");
-    // The effects' particle updates (vertex shaders writing storage) stay in the capture's copy: written back, their whole ranges
-    // went over the CPU's next-frame words and the waterfall mist blinked (nvn_replay.cpp, [nvn] mirror_gfx_storage_writeback).
-    if (!nxrt::config_has("nvn", "mirror_gfx_storage_writeback")) nxrt::config_set("nvn", "mirror_gfx_storage_writeback", "0");
-    if (!nxrt::config_has("nvn", "early_fragment_tests")) nxrt::config_set("nvn", "early_fragment_tests", "early");
-    NXLOG_I("xc1de", "present_ahead = %s (auto = 1 while [nvn] mirror_capture is on, else 0; [nvn] present_ahead overrides this default)",
-            nxrt::config_get_str("nvn", "present_ahead", "").c_str());
     const uint64_t period_addr = main_base + 0xf65a44;      // the 1/60 the vsync-period virtual loads (0x3C888889) on 3.0.0
     float old = 0.0f;
     const bool has_300_slot = nxrt::mem::is_mapped(period_addr, 4) &&
@@ -3417,6 +3422,9 @@ int main(int argc, char **argv) {
     nxrt::InitOptions opt;
     opt.log_path = logp;
     if (!nxrt::init(opt)) die("runtime start-up failed (address-space layout)");
+    // [nvn] defaults and launch diagnostics, whichever build of main this is. Before the NVN back end and the shader prepare:
+    // some [nvn] keys are read once into function statics there (early_fragment_tests in create_module, mirror_capture_on).
+    apply_launch_defaults();
     // Load play settings BEFORE creating the window, Vulkan device/renderer and NVN back end (nxrt/play.h start-up order),
     // so controls.ini's HDR, low latency, keep_aspect, ASTC quality and windowed size all take effect at boot.
     nxrt::play::load();
