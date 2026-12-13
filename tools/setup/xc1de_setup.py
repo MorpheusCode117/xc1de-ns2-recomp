@@ -558,6 +558,28 @@ ZIG_FLAGS = ["-target", "x86_64-windows-gnu", "-std=c++20", "-O1", "-w", "-fno-e
 _CPU_VARIANTS = {}
 
 
+def helper_include(repo):
+    """The <nxrecomp/...> helper headers the lifted code is compiled with. A checkout has the runtime's own recompiler
+    (third_party/fefw-recomp): its single-precision NEON forms run as packed SSE and FRSQRTE reads a table, where the pinned lifter's
+    (third_party/nxrecomp) do one lane at a time with a NaN test each. The XC1 DE pose blend main+0x19e20 took 5.3 us a bone with
+    those, 0.74 us with these, the same bytes out (2026-12-09); Colony 9 at a 120 fps cap went from 84-88 fps to 116
+    (2026-12-12). A package ships the fefw-recomp headers at the nxrecomp path (make-package.ps1)."""
+    repo = Path(repo)
+    fefw = repo / "third_party" / "fefw-recomp" / "recomp" / "include"
+    return fefw if (fefw / "nxrecomp" / "cxx.h").is_file() else repo / "third_party" / "nxrecomp" / "recomp" / "include"
+
+
+def helper_headers_hash(repo):
+    """Hash of the helper headers (helper_include): new helpers mean every lifted file compiles differently."""
+    inc = helper_include(repo) / "nxrecomp"
+    files = sorted(p for p in inc.glob("*.h") if p.is_file()) if inc.is_dir() else []
+    h = hashlib.sha256()
+    for p in files:
+        h.update(p.name.encode("utf-8") + b"\0")
+        h.update(p.read_bytes())
+    return h.hexdigest()[:16]
+
+
 def package_tools(repo):
     """(python, zig, xc1de_rt.lib) when repo is a release package, else None."""
     py = repo / "tools" / "python" / "python.exe"
@@ -1226,6 +1248,7 @@ def link_inputs_hash(repo, install, rtlib, lift_state, cpu_var, lean_flags):
     payload = {
         "abi": abi,
         "cpu": cpu_var,
+        "headers": helper_headers_hash(repo),
         "stub": _hash_named_files(pairs),
         "lift": lift_state,
     }
@@ -1805,7 +1828,7 @@ def step_link_package(r, repo, install, zig, rtlib, jobs):
         return r.end_step("link", started, True, "the boot exe is already there")
     lift = install / "build" / "lift"
     obj = install / "build" / "obj-zig"
-    inc = repo / "third_party" / "nxrecomp" / "recomp" / "include"
+    inc = helper_include(repo)
     stub = repo / "xc1de" / "src" / "xc1de_stub.cpp"
     if not stub.is_file():
         return r.end_step("link", started, False, "the package has no xc1de/src/xc1de_stub.cpp")
@@ -1813,7 +1836,8 @@ def step_link_package(r, repo, install, zig, rtlib, jobs):
     # ZIG_FLAGS starts with -target <triple>; the processor goes right after the triple.
     compile_flags = ZIG_FLAGS[:2] + [mcpu] + ZIG_FLAGS[2:] + lean_flags
     flags = [str(zig), "c++"] + compile_flags
-    cache_key = _sha256_bytes(json.dumps([file_fingerprint_fast(zig), compile_flags]).encode("utf-8"))[:16]
+    # The helper headers are part of the key: new helpers compile every lifted file differently.
+    cache_key = _sha256_bytes(json.dumps([file_fingerprint_fast(zig), compile_flags, helper_headers_hash(repo)]).encode("utf-8"))[:16]
     srcs = sorted(lift.glob("*/*.cpp"))
     if not srcs:
         return r.end_step("link", started, False, "nothing was lifted")
