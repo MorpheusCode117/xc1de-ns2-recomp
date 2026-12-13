@@ -93,6 +93,20 @@ VramLiveInfo vram_live_info();
 // CPU cannot access (NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) gets GPU memory of its own instead of failing (nvnTextureInitialize).
 bool memory_pool_info(const void* guest_pool, uint64_t* size, int* flags);
 
+// Storage-buffer binds the calling thread records while a remap is set (nvnCommandBufferBindStorageBuffer(s)): a range that starts inside
+// [from, from + size) of one of the first `count` entries is recorded at the same offset from that entry's `to` instead (the first entry
+// that matches; a moved range is not moved again). For game modules that correct which buffer of a game's own ring a draw reads, around
+// the guest function that records it. Per thread; set_storage_bind_remap(nullptr) ends it. The pointer must stay valid until then.
+// XC1 DE NS2: the film picture's slot (xc1de/src/features/film_slot.cpp).
+struct StorageBindRemap {
+    struct Range {
+        uint64_t from = 0, size = 0, to = 0;
+    };
+    Range ranges[4];
+    int count = 0;
+};
+void set_storage_bind_remap(const StorageBindRemap* r);
+
 // Shader preparation (S24): compiles the shader parts of every program in a list before the game runs, so the driver already has them when the
 // game asks. The list is written by the setup tool from the player's own game files (<shader cache folder>/../programs.bin, "MPRPRG01").
 // Needs the back end installed (any mode; `register_entry_points = false` is enough) and an open shader cache.
