@@ -231,6 +231,7 @@ foreach ($f in @('prefill.ps1', 'fill-cache.ps1')) {
 New-Item -ItemType Directory -Force (Join-Path $Out 'engine') | Out-Null
 Copy-Item (Join-Path $root 'tools\setup\xc1de_setup.py') (Join-Path $Out 'engine') -Force
 Copy-Item (Join-Path $root 'config\nxrt.ini.in') (Join-Path $Out 'engine') -Force   # the setup renders it for a fresh install
+Copy-Item (Join-Path $root 'config\pipeline_keys.seed') (Join-Path $Out 'engine') -Force   # the setup copies it to pipeline_keys.bin on a fresh install
 # The shader chain: the game's shaders are inside its RomFS files, which extract_xc1de.py reads and build_cache.py translates. Without
 # them a package has an empty cache and the first launch renders with gaps.
 New-Item -ItemType Directory -Force (Join-Path $Out 'tools\shader-cache') | Out-Null

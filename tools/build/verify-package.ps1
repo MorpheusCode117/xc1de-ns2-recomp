@@ -137,6 +137,7 @@ if ($Mode -eq 'package') {
     foreach ($n in $ffDlls) { MaybeNeed $n }
 }
 Need (P (Join-Path 'engine' 'xc1de_setup.py'))
+Need (P (Join-Path 'engine' 'pipeline_keys.seed'))
 
 # ---- the runtime's linker map -------------------------------------------------------------------------------------
 # Nearly every frame of a freeze report is inside xc1de_rt.dll, and the exe is Zig-linked with no map of its own: this is

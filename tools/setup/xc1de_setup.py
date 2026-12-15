@@ -2619,6 +2619,9 @@ def step_done_package(r, repo, install):
         made = write_ini(install, repo)
         if made:
             r.log("  wrote nxrt.ini")
+        seeded = seed_pipeline_keys(install, repo)
+        if seeded:
+            r.log("  seeded pipeline_keys.bin: %d pipelines added (the prewarm builds them at start-up)" % seeded)
         unshadowed = unshadow_ini(install)
         if unshadowed:
             r.log("  nxrt.ini: dropped " + ", ".join(unshadowed) + " (the F1 page owns those; see #57 / #73)")
@@ -2631,6 +2634,81 @@ def step_done_package(r, repo, install):
         (install / "setup_state.tsv").write_text("mprs_setup_state\t1\nmeta\tfinished\t1\n", encoding="utf-8")
     r.write_status(state="done", note="ready to play")
     return r.end_step("done", started, True, "ready to play")
+
+
+def seed_pipeline_keys(install, repo):
+    """Give a fresh install the pipeline list the prewarm builds at start-up (pipeline_keys.bin).
+
+    The runtime learns one by playing: every pipeline created at a draw is recorded and built ahead on the next run.
+    Without a list, each effect met for the first time is compiled while the game waits. The seed
+    holds the pipelines of the opening and the first areas, so a new player starts with them already built. It is only
+    a head start: an existing pipeline_keys.bin is the player's and stays, and only the seed's pipelines it does not hold
+    yet are added after its own (a player who set up with an older seed gets the ones a newer seed learned, without
+    losing or reordering what the game recorded for them).
+    Returns the number of pipelines added (0 when nothing changed).
+    """
+    dst = install / "pipeline_keys.bin"
+    for cand in (repo / "engine" / "pipeline_keys.seed", repo / "config" / "pipeline_keys.seed"):
+        if not cand.is_file():
+            continue
+        if not dst.is_file():
+            shutil.copyfile(cand, dst)
+            return len(read_pipeline_keys(cand)[1])
+        return merge_pipeline_keys_into(dst, cand)
+    return 0
+
+
+PIPELINE_KEYS_MAGIC = b"NXPKEYS2"
+PIPELINE_KEYS_HEADER = 16
+PIPELINE_KEYS_FIXED = 32   # three u64 shader hashes + the u64 usampler mask; the plain key bytes follow
+
+
+def read_pipeline_keys(path):
+    """(size of the plain key bytes, [record bytes]) of an NXPKEYS2 file, or (None, []) when it is not one.
+
+    The layout is the runtime's (nvn_prewarm.cpp): magic, u32 size, u32 pad, then records of 32 + size bytes. A torn last
+    record (the game was killed while appending) is dropped, as the runtime does.
+    """
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return None, []
+    if len(data) < PIPELINE_KEYS_HEADER or data[:8] != PIPELINE_KEYS_MAGIC:
+        return None, []
+    size = int.from_bytes(data[8:12], "little")
+    rec = PIPELINE_KEYS_FIXED + size
+    n = (len(data) - PIPELINE_KEYS_HEADER) // rec
+    h = PIPELINE_KEYS_HEADER
+    return size, [data[h + i * rec:h + (i + 1) * rec] for i in range(n)]
+
+
+def merge_pipeline_keys_into(dst, seed):
+    """Append to the player's key file the seed's records it lacks. Returns how many were added.
+
+    A file that is not a key file of the same layout is left alone (the runtime starts a new one by itself).
+    """
+    size_d, have = read_pipeline_keys(dst)
+    size_s, extra = read_pipeline_keys(seed)
+    if size_d is None or size_s is None or size_d != size_s:
+        return 0
+    known = set(have)
+    add = []
+    for r in extra:
+        if r not in known:
+            known.add(r)
+            add.append(r)
+    if not add:
+        return 0
+    # Rewrite from the parsed records: a torn tail would otherwise sit between the player's keys and the new ones.
+    tmp = Path(str(dst) + ".new")
+    with open(tmp, "wb") as f:
+        f.write(PIPELINE_KEYS_MAGIC + size_d.to_bytes(4, "little") + (0).to_bytes(4, "little"))
+        for r in have:
+            f.write(r)
+        for r in add:
+            f.write(r)
+    os.replace(tmp, dst)
+    return len(add)
 
 
 # The template used to seed keys that the F1 page owns, and nxrt.ini wins over controls.ini (play.cpp merge_env), so
