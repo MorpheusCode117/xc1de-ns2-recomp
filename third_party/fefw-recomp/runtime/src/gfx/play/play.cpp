@@ -499,7 +499,7 @@ void apply_game3d_settings(const Game3dSettings& old_g, const Game3dSettings& g3
         // two never multiply (issue #94). Only "console" (share <= 0, dynamic resolution) requires native_res = 0.
         bool ok = config_write("upscale", "render_quality", rq.key, &err);
         if (ok && rq.share <= 0.0 && config_get_int("xc1de", "native_res", 0) > 0) {
-            ok = config_write("xc1de", "native_res", "0", &err) && config_write("xc1de", "res_class", "0", &err);
+            ok = config_write("xc1de", "native_res", "0", &err);
         }
         if (!ok) NXLOG_W(kTag, "cannot persist the 3D render quality to nxrt.ini: %s", err.c_str());
         else NXLOG_I(kTag, "3D render quality -> %s saved to nxrt.ini (takes effect on restart)", rq.key);
