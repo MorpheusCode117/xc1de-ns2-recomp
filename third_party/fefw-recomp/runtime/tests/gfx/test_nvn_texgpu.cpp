@@ -1567,8 +1567,27 @@ NXTEST(attachment_scale_ladder_lock) {
     CHECK(near_f(sc(1280, 720, 1.0f, 1.0f, false, 0, true), 1.0f));
     CHECK(near_f(sc(1920, 1080, 1.0f, 1.0f, false, 0, true), 1.0f));
     CHECK(near_f(sc(1216, 684, 1.0f, 1.0f, false, 0, false), 1.0f));
-    // 4K Native: scene 3.0 -> every rung is 3840x2160.
-    CHECK(near_f(sc(1120, 632, 3.0f, 2.0f, true, 2160, true) * 1120.0f, 3840.0f));
+    // Native at 2160p, 1440p and 1080p: every rung and half rung fills the top rung's size without passing it on either side. 1120x632
+    // is not 16:9: scaled by its width alone it was 3840x2167 at 2160p, taller than the output and so in no DLSS mode's input range,
+    // which re-created DLSS on every change between that rung and another (a ~30 ms frame each). Now 3828x2160.
+    static const int kRungs[][2] = {{1216, 684}, {1120, 632}, {1024, 576}};
+    for (const float scene : {3.0f, 2.0f, 1.5f}) {
+        const float out = scene / 1.5f;
+        const long top_w = std::lround(1280 * scene), top_h = std::lround(720 * scene);
+        for (const auto& r : kRungs) {
+            for (const int half : {1, 2}) {
+                const int w = r[0] / half, h = r[1] / half;
+                const float s = sc(w, h, scene, out, true, static_cast<int>(top_h), true);
+                CHECK(std::lround(w * s) <= top_w / half);
+                CHECK(std::lround(h * s) <= top_h / half);
+                CHECK(std::lround(w * s) >= top_w / half - 16);   // still within a few pixels of the top rung's width
+            }
+        }
+    }
+    CHECK_EQ(std::lround(1120 * sc(1120, 632, 3.0f, 2.0f, true, 2160, true)), 3828L);
+    CHECK_EQ(std::lround(632 * sc(1120, 632, 3.0f, 2.0f, true, 2160, true)), 2160L);
+    CHECK_EQ(std::lround(1216 * sc(1216, 684, 3.0f, 2.0f, true, 2160, true)), 3840L);
+    CHECK_EQ(std::lround(576 * sc(1024, 576, 3.0f, 2.0f, true, 2160, true)), 2160L);
     // 960x540 is also the 1080p half-resolution path: the lock leaves it to the usual rules.
     CHECK(near_f(sc(960, 540, 3.0f, 2.0f, true, 2160, true), 2.0f));
     // Compressed or non-2D textures of a rung's size are never scaled.
@@ -1586,7 +1605,9 @@ NXTEST(locked_scene_alignment_keeps_half_sizes_exact) {
     CHECK_EQ(std::lround(632 * full), 720);
     CHECK_EQ(std::lround(560 * half), 638);
     CHECK_EQ(std::lround(316 * half), 360);
-    CHECK_EQ(std::lround(632 * sc(1120, 632, false)), 722);
+    // Unaligned, the rung is not taller than the top rung either (was 1280x722 when scaled by the width alone).
+    CHECK_EQ(std::lround(1120 * sc(1120, 632, false)), 1276);
+    CHECK_EQ(std::lround(632 * sc(1120, 632, false)), 720);
     CHECK_EQ(sc(1120, 632, true, false), 1.0f);
     CHECK_EQ(sc(1120, 632, true, true, 600), sc(1120, 632, false));
     CHECK_EQ(sc(960, 540, true), 1.0f);
@@ -1601,14 +1622,14 @@ NXTEST(locked_scene_attachments_match_reported_viewport) {
         constexpr int flags = NVN_TEXTURE_FLAGS_COMPRESSIBLE;
         REQUIRE(make_tex(full, info(NVN_TEXTURE_TARGET_2D, 1120, 632, 1, 1, NVN_FORMAT_RGBA8, flags)));
         REQUIRE(make_tex(half, info(NVN_TEXTURE_TARGET_2D, 560, 316, 1, 1, NVN_FORMAT_RGBA8, flags)));
-        const bool aligned = config_get_bool("upscale", "align_scene", false);
         VkExtent3D f{}, h{};
         gpu::run_frame_sync([&](Frame&) {
             if (gpu::tex_gpu_attachment(full.t.get())) f = gpu::tex_image_extent(full.t.get());
             if (gpu::tex_gpu_attachment(half.t.get())) h = gpu::tex_image_extent(half.t.get());
         });
-        CHECK_EQ(f.width, aligned ? 1276u : 1280u);
-        CHECK_EQ(f.height, aligned ? 720u : 722u);
+        // [upscale] align_scene on or off: 1276x720 (no side past the top rung's 1280x720; unaligned was 1280x722)
+        CHECK_EQ(f.width, 1276u);
+        CHECK_EQ(f.height, 720u);
         CHECK_EQ(h.width * 2, f.width);
         CHECK_EQ(h.height * 2, f.height);
         set_game_viewport_info(1120, 632, 1920, 1080, false);
