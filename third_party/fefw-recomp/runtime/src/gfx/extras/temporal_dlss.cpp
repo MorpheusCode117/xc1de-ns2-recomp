@@ -141,9 +141,11 @@ const char* dlss_preset_label(sl::DLSSPreset p) {
     }
 }
 // The model a mode actually gets (options()): L / M only reach Performance and Ultra Performance.
-std::string dlss_preset_in_mode(sl::DLSSMode m) {
+std::string dlss_preset_in_mode(sl::DLSSMode m, bool native_input) {
     const sl::DLSSPreset p = dlss_preset_now();
     const bool lm = p == sl::DLSSPreset::ePresetL || p == sl::DLSSPreset::ePresetM;
+    const bool perf = m == sl::DLSSMode::eMaxPerformance || m == sl::DLSSMode::eUltraPerformance;
+    if (native_input && perf && (lm || p == sl::DLSSPreset::eDefault)) return "K (this output also gets native-size input)";
     if (lm && m != sl::DLSSMode::eMaxPerformance && m != sl::DLSSMode::eUltraPerformance)
         return std::string("default (") + dlss_preset_label(p) + " is for Performance / Ultra Performance only)";
     return dlss_preset_label(p);
@@ -165,12 +167,19 @@ public:
         // The mode: kept while the input size stays in its dynamic range (the game may change its render size per frame), else the one
         // whose scale is nearest the actual ratio and whose range holds the input (DLAA at the same size).
         const bool same_out = f.out.width == last_out_.width && f.out.height == last_out_.height;
+        // A kept Performance / Ultra Performance mode can be fed an input at the output size (the title renders native, its Load Game menu at
+        // half size), and model M, NVIDIA's default there, draws rows of black lines on it. Once that can happen, those modes get K.
+        if (!same_out) native_input_ = false;
+        const bool first_native = !native_input_ && f.render.width == f.out.width && f.render.height == f.out.height;
+        native_input_ = native_input_ || first_native;
+        const bool perf_mode = last_mode_ == sl::DLSSMode::eMaxPerformance || last_mode_ == sl::DLSSMode::eUltraPerformance;
         const uint32_t epoch = g_dlss_preset_epoch.load(std::memory_order_acquire);
-        const WatchdogLongOp long_op(!same_out || !in_range(range_, f.render) || epoch != preset_epoch_);
-        if (epoch != preset_epoch_ && last_mode_ != sl::DLSSMode::eCount && same_out && in_range(range_, f.render)) {   // [dlss] preset changed live
+        const bool re_preset = epoch != preset_epoch_ || (first_native && perf_mode);
+        const WatchdogLongOp long_op(!same_out || !in_range(range_, f.render) || re_preset);
+        if (re_preset && last_mode_ != sl::DLSSMode::eCount && same_out && in_range(range_, f.render)) {   // [dlss] preset changed live, or the first native input
             preset_epoch_ = epoch;
-            if (s.set_options(vp, options(last_mode_, f.out)) != sl::Result::eOk) return fail("slDLSSSetOptions");
-            NXLOG_I(kTag, "%s: model preset %s (mode %s)", name(), dlss_preset_in_mode(last_mode_).c_str(), mode_name(last_mode_));
+            if (s.set_options(vp, options(last_mode_, f.out, native_input_)) != sl::Result::eOk) return fail("slDLSSSetOptions");
+            NXLOG_I(kTag, "%s: model preset %s (mode %s)", name(), dlss_preset_in_mode(last_mode_, native_input_).c_str(), mode_name(last_mode_));
         }
         if (!same_out || !in_range(range_, f.render)) {
             preset_epoch_ = epoch;
@@ -196,10 +205,10 @@ public:
                     }
                 }
             }
-            if ((m != last_mode_ || !same_out) && s.set_options(vp, options(m, f.out)) != sl::Result::eOk) return fail("slDLSSSetOptions");
+            if ((m != last_mode_ || !same_out) && s.set_options(vp, options(m, f.out, native_input_)) != sl::Result::eOk) return fail("slDLSSSetOptions");
             if (m != last_mode_ || !same_out)
                 NXLOG_I(kTag, "%s: mode %s, %ux%u -> %ux%u (input range %ux%u .. %ux%u), model preset %s", name(), mode_name(m), f.render.width,
-                        f.render.height, f.out.width, f.out.height, rg.min_w, rg.min_h, rg.max_w, rg.max_h, dlss_preset_in_mode(m).c_str());
+                        f.render.height, f.out.width, f.out.height, rg.min_w, rg.min_h, rg.max_w, rg.max_h, dlss_preset_in_mode(m, native_input_).c_str());
             if (!in_range(rg, f.render) && !same_out)
                 NXLOG_W(kTag, "%s: input %ux%u is outside every mode's range for %ux%u", name(), f.render.width, f.render.height, f.out.width, f.out.height);
             last_mode_ = m;
@@ -250,7 +259,7 @@ private:
     static bool in_range(const Range& r, VkExtent2D e) {
         return e.width >= r.min_w && e.height >= r.min_h && e.width <= r.max_w && e.height <= r.max_h && r.max_w;
     }
-    static sl::DLSSOptions options(sl::DLSSMode m, VkExtent2D out) {
+    static sl::DLSSOptions options(sl::DLSSMode m, VkExtent2D out, bool native_input = false) {
         sl::DLSSOptions o;
         o.mode = m;
         o.outputWidth = out.width;
@@ -262,6 +271,7 @@ private:
         const sl::DLSSPreset p = dlss_preset_now();
         if (p == sl::DLSSPreset::ePresetL || p == sl::DLSSPreset::ePresetM) o.performancePreset = o.ultraPerformancePreset = p;
         else o.dlaaPreset = o.qualityPreset = o.balancedPreset = o.performancePreset = o.ultraPerformancePreset = o.ultraQualityPreset = p;
+        if (native_input && p != sl::DLSSPreset::ePresetJ) o.performancePreset = o.ultraPerformancePreset = sl::DLSSPreset::ePresetK;
         return o;
     }
     static bool range_for(Sl& s, sl::DLSSMode m, VkExtent2D out, Range* r) {
@@ -291,7 +301,7 @@ private:
         return false;
     }
     gfx::Device* dev_;
-    bool dlaa_ = false, failed_ = false;
+    bool dlaa_ = false, failed_ = false, native_input_ = false;
     sl::DLSSMode last_mode_ = sl::DLSSMode::eCount;
     uint32_t preset_epoch_ = 0;
     VkExtent2D last_out_ = {};
