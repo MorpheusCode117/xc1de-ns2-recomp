@@ -352,7 +352,9 @@ static void apply_launch_defaults() {
             XC1DE_BUILD_STAMP);
     // The NXRT_* switches this run got, one line, so a log says which launch chain produced it. 2026-11-26: a dev
     // profile that had lost NXRT_NVN_EARLYZ_FS=auto looked like a rendering regression in the code, and nothing in the
-    // log said the switch was missing. Paths are left out (they are long and say nothing about behaviour).
+    // log said the switch was missing. Paths are left out: they say nothing about behaviour, and one under the user's folder
+    // carries their account name into logs that get posted in public issues. Besides the known path keys, any value that looks
+    // like a path (a drive letter, a slash or a backslash) is skipped, so a new path switch stays out without being listed here.
     {
         std::string switches;
         if (LPCH block = ::GetEnvironmentStringsA()) {
@@ -361,7 +363,10 @@ static void apply_launch_defaults() {
                 const char* eq = std::strchr(e, '=');
                 if (!eq) continue;
                 const std::string key(e, static_cast<std::size_t>(eq - e));
-                if (key == "NXRT_NVN_SHADER_CACHE" || key == "NXRT_FS_ROMFS" || key == "NXRT_FS_SAVE_DIR" ||
+                const char* v = eq + 1;
+                const bool pathlike = (std::isalpha(static_cast<unsigned char>(v[0])) && v[1] == ':') || std::strchr(v, '\\') ||
+                                      std::strchr(v, '/');
+                if (pathlike || key == "NXRT_NVN_SHADER_CACHE" || key == "NXRT_FS_ROMFS" || key == "NXRT_FS_SAVE_DIR" ||
                     key == "NXRT_AOC_DIR" || key == "NXRT_NVN_DUMP_MISSING" || key == "NXRT_INI" ||
                     key == "NXRT_DLSS_HOT_FILE" || key == "NXRT_NVN_SKIP_FS_FILE" || key == "NXRT_NVN_HOT_STATE_FILE")
                     continue;   // paths
@@ -374,14 +379,16 @@ static void apply_launch_defaults() {
     }
     if (!nxrt::config_has("nvn", "mirror_capture")) nxrt::config_set("nvn", "mirror_capture", "auto");
     if (!nxrt::config_has("nvn", "snapshot_instances")) nxrt::config_set("nvn", "snapshot_instances", "auto");
-    // Off for now: with the guest a frame ahead of the replay, evenly spaced black lines flash over the picture (DLSS at 4K, about
-    // one frame in ten on the title screen; none with it off). Set explicitly, because the runtime's own default is 1.
-    if (!nxrt::config_has("nvn", "present_ahead")) nxrt::config_set("nvn", "present_ahead", "0");
+    // The guest may lead the replay by one frame while mirror_capture is on (the capture holds each submission's bytes, so the
+    // game can write the next frame meanwhile): 4-5 fps in a cutscene on an 8 GB laptop GPU (#18). "auto" = 1 while mirror_capture
+    // is on, else 0. Set explicitly, because the runtime's own default is 1. The black lines it seemed to cause on the title
+    // screen were DLSS switching to Performance at boot with a model that draws them on native input (fixed by #19).
+    if (!nxrt::config_has("nvn", "present_ahead")) nxrt::config_set("nvn", "present_ahead", "auto");
     // The effects' particle updates (vertex shaders writing storage) stay in the capture's copy: written back, their whole ranges
     // went over the CPU's next-frame words and the waterfall mist blinked (nvn_replay.cpp, [nvn] mirror_gfx_storage_writeback).
     if (!nxrt::config_has("nvn", "mirror_gfx_storage_writeback")) nxrt::config_set("nvn", "mirror_gfx_storage_writeback", "0");
     if (!nxrt::config_has("nvn", "early_fragment_tests")) nxrt::config_set("nvn", "early_fragment_tests", "early");
-    NXLOG_I("xc1de", "present_ahead = %s ([nvn] present_ahead overrides this default)",
+    NXLOG_I("xc1de", "present_ahead = %s (auto = 1 while [nvn] mirror_capture is on, else 0; [nvn] present_ahead overrides this default)",
             nxrt::config_get_str("nvn", "present_ahead", "").c_str());
 }
 
