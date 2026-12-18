@@ -3698,7 +3698,17 @@ int main(int argc, char **argv) {
     // console paces such a title by its present interval; XC1DE never asks for one, so [nvn] present_interval_hz supplies the rate and
     // the frame limiter (above) holds it. NXRT_NVN_PRESENT_INTERVAL_HZ=0 turns pacing off, =60 asks for 60.
     if (!nxrt::config_has("nvn", "present_interval_hz")) nxrt::config_set("nvn", "present_interval_hz", "30");
-    nxrt::config_set("system", "language", "AmericanEnglish");   // Monolith dev_setting refuses the zh-Hans the host reports
+    // [system] language. Monolith dev_setting refuses the zh-Hans the host reports, so a language left to the host (empty or
+    // "auto", which falls to controls.ini and then Windows) becomes American English. A language named in nxrt.ini or by
+    // NXRT_SYSTEM_LANGUAGE stays: the launcher hands nxrt.ini's over as the env value, and a game started without the launcher
+    // honours the ini too (a translation that reads another language's files needs it).
+    {
+        std::string lang = nxrt::config_get_str("system", "language", "");
+        lang.erase(0, lang.find_first_not_of(" \t"));
+        lang.erase(lang.find_last_not_of(" \t") + 1);
+        for (char& ch : lang) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (lang.empty() || lang == "auto") nxrt::config_set("system", "language", "AmericanEnglish");
+    }
     // The game's own languages (an older launch.env listed American English, which crashes the Event Theater); env wins over config_set.
     _putenv_s("NXRT_TITLE_SUPPORTED_LANGUAGES", "Japanese,BritishEnglish,French,German,Italian,Spanish,Chinese,Taiwanese,Korean,SimplifiedChinese,TraditionalChinese");
     nxrt::config_set("system", "region", "USA");
