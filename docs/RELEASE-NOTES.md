@@ -1,5 +1,19 @@
 # Release notes
 
+## 0.0.4
+
+- **DLSS** (#19, #1): in Performance mode the game uses model K once it also gets a native-size input, because NVIDIA's default model M draws rows of black lines there. A model forced in the NVIDIA app (Latest, M or L) overrides it and brings the lines back: see [TROUBLESHOOTING.md](TROUBLESHOOTING.md). When no DLSS mode takes the render size the frame is drawn by the built-in upscaler, and when Streamline warns that the video-memory budget is exceeded DLSS stays on. Frame generation has one depth and motion slot per frame in flight.
+- **Fixed render size** (#16): a locked dynamic-resolution rung stays inside the top rung's 16:9 size.
+- **Frame rate** (#18): the `[nvn]` launch defaults (`mirror_capture`, `snapshot_instances`, `present_ahead`, all `auto`) now apply on every build, not only on some of them. Settings you made in `nxrt.ini` still win. The log's launch-switch line no longer carries paths.
+- **Cutscenes** (#22): uniform blocks are read from the pool at GPU time when `mirror_capture` is off, which is meant for the vertex glitches some cutscenes showed. When the hardware movie decoder hands over to the CPU, the packets since the last key frame are replayed instead of leaving a broken picture.
+- **Button prompts** (#17): Xbox and PlayStation icons are drawn and follow the confirm button, and `auto` no longer takes a Switch pad for an Xbox one (it also reads the Bluetooth name).
+- **Pipelines**: a list of 1,574 pipelines of the opening and the first areas ships with the package and is built ahead at start-up. **Run Set up again** after updating: that is the step that adds them to your own list (yours is kept, the missing ones are appended). The first start after that takes longer while they are built.
+- **Language** (#9): the language named in `nxrt.ini` is kept after Set up and outside the launcher.
+- **The preload pack is kept**: the launcher no longer deletes the shader preload pack the game wrote at every start.
+- **Mods** (#9): [MODS.md](MODS.md) explains how to install mods and re-translations.
+
+Update note: your saves, settings and the extracted game stay.
+
 ## 0.0.3
 
 - **Set up now fills the GPU pipeline cache.** Set up writes `programs.bin` (the vertex / fragment / geometry shader sets the game links) from the game's own shader records and then precompiles those pipelines, so the first minutes of play compile less on the render thread. If this step misbehaves on your GPU, set `[nvn] auto_prepare = false` in `nxrt.ini` and send `setup\prepare.log`. A stage check stops a stage-swapped entry from reaching the driver.
