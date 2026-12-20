@@ -327,7 +327,7 @@ inline std::vector<uint8_t> render_cell(uint32_t cell, const Art &art, int look,
                         cb = fb * disc / std::max(ca, 1e-4f);
                     } else {
                         // dark body (lighter at the top), 0.055 wide lime outline inside the edge, thin dark rim outside it
-                        const float edge = 1.0f - smoothstep(-0.055f - aa, -0.055f + aa, sd_shape);
+                        const float edge = smoothstep(-0.055f - aa, -0.055f + aa, sd_shape);
                         const float k = clamp01(v + 0.5f);
                         const float br = (0.447f * (1.0f - k) + 0.35f * k), bg = (0.396f * (1.0f - k) + 0.31f * k), bb = (0.36f * (1.0f - k) + 0.28f * k);
                         const float body_r = br, body_g = bg, body_b = bb;
