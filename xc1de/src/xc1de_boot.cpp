@@ -251,6 +251,11 @@ static const nxrt::play::GameDefaultChange kXc1deChanges[] = {
 };
 
 // Title-registered live toggles rendered inside the F1 Gameplay / Extras tab (no XC1DE-specific UI hardcoded in fefw-recomp).
+static constexpr nxrt::play::GameChoice kVoiceDensity[] = {
+    {"minimal", "精简", "Minimal"}, {"balanced", "平衡", "Balanced"}, {"full", "完整", "Full"}};
+static constexpr nxrt::play::GameChoice kVoiceLayout[] = {{"sides", "两侧", "Both sides"}, {"left", "左侧", "Left"}};
+static constexpr nxrt::play::GameChoice kVoiceScale[] = {
+    {"90", "90%", "90%"}, {"100", "100%", "100%"}, {"110", "110%", "110%"}, {"120", "120%", "120%"}, {"130", "130%", "130%"}};
 static const nxrt::play::GameToggle kXc1deToggles[] = {
     {
         "party_sw",
@@ -269,6 +274,34 @@ static const nxrt::play::GameToggle kXc1deToggles[] = {
         "即时切队已关闭（原版输入）",
         "Party leader switching off (stock input)",
         true,
+    },
+    {
+        "voice_subs", "xc1de", "voice_subtitles", true,
+        "队友语音字幕", "Party voice subtitles",
+        "显示队友在战斗中与战后所说的话（也可按 F5 开关）。需要先导入字幕包，见 docs/VOICE-SUBTITLES.md。写入 [xc1de] voice_subtitles。",
+        "Shows what the party says in and after battle (also F5). Needs an imported subtitle pack, see docs/VOICE-SUBTITLES.md. "
+        "Writes [xc1de] voice_subtitles.",
+        nullptr, nullptr, nullptr, nullptr, false,
+    },
+    {
+        "voice_density", "xc1de", "voice_density", false,
+        "语音字幕密度", "Voice subtitle density",
+        "精简：仅战后对话。平衡：加上战斗中的喊话。完整：再加上技能名与短促喊声（也可按 Shift+F5 切换）。",
+        "Minimal: the talk after a battle. Balanced: battle callouts too. Full: Art names and shouts as well (also Shift+F5).",
+        nullptr, nullptr, nullptr, nullptr, false, kVoiceDensity, 3, "full",
+    },
+    {
+        "voice_layout", "xc1de", "voice_layout", false,
+        "战斗字幕位置", "Battle card layout",
+        "两侧：队长在左下，队友在右下。左侧：全部在左下。",
+        "Both sides: the party leader at the bottom left, the allies at the bottom right. Left: everybody at the bottom left.",
+        nullptr, nullptr, nullptr, nullptr, false, kVoiceLayout, 2, "sides",
+    },
+    {
+        "voice_scale", "xc1de", "voice_scale", false,
+        "语音字幕大小", "Voice subtitle size",
+        "字幕文字的大小。", "The size of the subtitle text.",
+        nullptr, nullptr, nullptr, nullptr, false, kVoiceScale, 5, "100",
     },
 };
 
@@ -743,15 +776,15 @@ void LiveInput::live(nxrt::hid::InputSnapshot &out) {
         if (xc1de::voice::debug_enabled()) {
             static bool f6_was_down = false;
             const bool f6 = down(VK_F6) || tapped(VK_F6);
-            if (f6 && !f6_was_down) xc1de::voice::trigger_mock(0);
+            if (f6 && !f6_was_down) xc1de::voice::trigger_sample(0);
             f6_was_down = f6;
             static bool f7_was_down = false;
             const bool f7 = down(VK_F7) || tapped(VK_F7);
-            if (f7 && !f7_was_down) xc1de::voice::trigger_mock(1);
+            if (f7 && !f7_was_down) xc1de::voice::trigger_sample(1);
             f7_was_down = f7;
             static bool f8_was_down = false;
             const bool f8 = down(VK_F8) || tapped(VK_F8);
-            if (f8 && !f8_was_down) xc1de::voice::toggle_mock_combat_mode();
+            if (f8 && !f8_was_down) xc1de::voice::trigger_sample(3);
             f8_was_down = f8;
         }
         // Rebindable keyboard party-leader cycling (F1 menu: SetA1..SetA4, defaults [ ] ; ').

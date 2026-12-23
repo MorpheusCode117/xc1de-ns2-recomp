@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Top-level facade for XC1DE Native-Style Voice Visualization System.
+// Party voice subtitles: the entry points xc1de_boot.cpp calls. docs/VOICE-SUBTITLES.md describes the feature.
 #pragma once
 #include <cstdint>
 
@@ -7,23 +7,20 @@
 
 namespace xc1de::voice {
 
-// Initialize with guest main module base (0x7100000000) and read [xc1de] voice_* config keys.
+// Starts the worker that follows the [xc1de] voice_* settings, the subtitle pack and the party.
 void init(uint64_t main_base);
-void shutdown();
 
-// Toggle voice subtitles live (F5), Voice Log history panel (Ctrl+F5), and density preset (Shift+F5).
+// F5, Shift+F5 and Ctrl+F5. The first two are saved to nxrt.ini, so the F1 menu and the launcher show the same state.
 void toggle();
-void toggle_log();
 void cycle_density();
+void toggle_log();
 bool enabled();
+
+// [xc1de] voice_debug: F6 / F7 / F8 show a line of the loaded pack (0 = after battle, 1 = callout, 3 = shout).
 bool debug_enabled();
+void trigger_sample(int priority);
 
-// Phase 1 mock verification helpers (F6 / F7 / F8 when voice_debug or Ctrl+key is used).
-// scenario: 0 = P0 Post-Battle Banter, 1 = P1 Combat Break + Driver/Blade Merge, 2 = P1 Aggro/Heal cycle.
-void trigger_mock(int scenario);
-void toggle_mock_combat_mode();
-
-// Per-frame HUD draw callback invoked alongside xc1de::nav::draw().
+// Once per presented frame, from the HUD callback.
 void draw(const nxrt::gfx::HudCanvas& c);
 
 }  // namespace xc1de::voice

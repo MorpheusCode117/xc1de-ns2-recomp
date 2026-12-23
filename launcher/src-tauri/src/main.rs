@@ -13,6 +13,7 @@ mod play;
 mod settings;
 mod setup;
 mod streamline;
+mod voice;
 mod payload;
 
 use serde::{Deserialize, Serialize};
@@ -1057,6 +1058,10 @@ fn main() {
             cancel_fsr_download,
             locale::list_locales,
             locale::read_locale,
+            voice::voice_subtitles_status,
+            voice::pick_voice_subtitle_file,
+            voice::import_voice_subtitles,
+            voice::open_voice_subtitles_dir,
         ])
         .run(tauri::generate_context!())
         .expect("error while running the launcher");

@@ -1,4 +1,4 @@
-import { api, esc, icon, refreshIcons, toast, errText } from '../util.js';
+import { api, esc, icon, refreshIcons, toast, errText, voicePackLabel } from '../util.js';
 import { t } from '../i18n.js';
 import { statusText, stepTitle } from '../rusttext.js';
 
@@ -36,6 +36,7 @@ export async function render(el, ctx) {
   const setup = ov.repo_ok ? await api('setup_status') : null;
   const report = cfg.dump_dir && ov.repo_ok ? await api('validate_dump', { path: cfg.dump_dir }) : null;
   const chosen = report && report.chosen;
+  let voice = ov.repo_ok ? await api('voice_subtitles_status').catch(() => null) : null;
   let status = await api('game_status');
 
   function draw() {
@@ -97,12 +98,41 @@ export async function render(el, ctx) {
             <button class="btn" id="open-dir" ${ov.repo_ok ? '' : 'disabled'}>${icon('folder-open')}${esc(t('play.openRunFolder'))}</button>
           </div>
         </div>
+        <div class="card">
+          <h2>${icon('sparkles')}${esc(t('play.features'))}</h2>
+          <dl class="kv">
+            <dt>${esc(t('play.featureVoice'))}</dt>
+            <dd>
+              <div>${esc(t('play.featureVoiceDesc'))}</div>
+              <div class="faint">${esc(voice && voice.packs.length ? t('play.voicePacksInstalled', { packs: voice.packs.map(voicePackLabel).join(', ') }) : t('play.voicePacksNone'))}</div>
+              ${voice ? `<div class="path">${esc(voice.dir)}</div>` : ''}
+            </dd>
+          </dl>
+          <div class="row wrap" style="margin-top: var(--space-4)">
+            <button class="btn" id="import-voice" ${ov.repo_ok ? '' : 'disabled'} title="${esc(t('play.importVoiceHint'))}">${icon('upload')}${esc(t('play.importVoice'))}</button>
+            <button class="btn" id="open-voice-dir" ${ov.repo_ok ? '' : 'disabled'}>${icon('folder-open')}${esc(t('play.openVoiceDir'))}</button>
+          </div>
+        </div>
       </div>`;
     refreshIcons();
     el.querySelector('#play')?.addEventListener('click', () => api('play').catch((e) => toast(errText(e), 'error')));
     el.querySelector('#finish-upgrade')?.addEventListener('click', () => ctx.go('setup'));
     el.querySelector('#to-setup')?.addEventListener('click', () => ctx.go('setup'));
     el.querySelector('#open-dir')?.addEventListener('click', () => api('open_game_dir').catch((e) => toast(errText(e), 'error')));
+    el.querySelector('#import-voice')?.addEventListener('click', async () => {
+      const file = await api('pick_voice_subtitle_file', { title: t('play.importVoiceTitle') });
+      if (!file) return;
+      try {
+        const res = await api('import_voice_subtitles', { path: file });
+        voice = res.status;
+        const names = res.installed.map((stem) => voicePackLabel(voice.packs.find((p) => p.stem === stem) || stem));
+        toast(t('play.importVoiceDone', { packs: names.join(', ') }), 'ok');
+        draw();
+      } catch (e) {
+        toast(errText(e), 'error');
+      }
+    });
+    el.querySelector('#open-voice-dir')?.addEventListener('click', () => api('open_voice_subtitles_dir').catch((e) => toast(errText(e), 'error')));
     el.querySelectorAll('[data-open]').forEach((b) =>
       b.addEventListener('click', () => api('open_game_file', { name: b.dataset.open }).catch((e) => toast(errText(e), 'error'))),
     );
