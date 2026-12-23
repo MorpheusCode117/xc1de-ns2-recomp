@@ -59,12 +59,21 @@ if(NOT NXRT_VORBIS_LIB AND NOT NXRT_ALLOW_NO_VORBIS)
 endif()
 message(STATUS "nxrt: libvorbis ${NXRT_VORBIS_LIB} (movie audio)")
 
+# miniz (the portrait sheet of the voice subtitles is zlib data) builds as C++: this project enables no C compiler.
+set_source_files_properties("${XC1DE_ROOT}/third_party/miniz/miniz.c" PROPERTIES LANGUAGE CXX)
 add_library(xc1de_rt SHARED
     "${XC1DE_ROOT}/xc1de/src/xc1de_boot.cpp"
     "${XC1DE_ROOT}/xc1de/src/opus301.cpp"
     "${XC1DE_ROOT}/xc1de/src/audio301.cpp"
     "${XC1DE_ROOT}/xc1de/src/xc1de_noop_features.cpp"
     "${XC1DE_ROOT}/xc1de/src/xc1de_prompts.cpp"
+    "${XC1DE_ROOT}/xc1de/src/voice/xc1de_voice_director.cpp"
+    "${XC1DE_ROOT}/xc1de/src/voice/xc1de_voice_game.cpp"
+    "${XC1DE_ROOT}/xc1de/src/voice/xc1de_voice_overlay.cpp"
+    "${XC1DE_ROOT}/xc1de/src/voice/xc1de_voice_pack.cpp"
+    "${XC1DE_ROOT}/xc1de/src/voice/xc1de_voice_renderer.cpp"
+    "${XC1DE_ROOT}/xc1de/src/voice/xc1de_voice_text.cpp"
+    "${XC1DE_ROOT}/third_party/miniz/miniz.c"
     src/xc1de_rt.def)
 target_include_directories(xc1de_rt PRIVATE
     "${NXRT_RECOMP_INCLUDE}"
