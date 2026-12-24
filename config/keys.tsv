@@ -353,6 +353,7 @@ sr3md_fidelityfx_vk.dll` next to the executable, then the executable's folder.
 `boot`	`dump_killer`	`false`	`NXRT_BOOT_DUMP_KILLER`	`game-build/src/mpr_main.cpp`	Temporary debug hook (debug note 121). Logs two fixed memory slots on an access violation, and the thread stacks when one of them first fills.
 `boot`	`trace_plt`	`false`	`NXRT_BOOT_TRACE_PLT`	`game-build/src/mpr_main.cpp`	Diagnostic: logs every lazy symbol binding of the game's loader (debug note 018).
 `time`	`zone`	`host`	`NXRT_TIME_ZONE`	`src/services/time.cpp`	`utc` (any case) sets UTC. Any other value uses the host time zone.
+`xc1de`	`film_slot_fix`	`true`	`NXRT_XC1DE_FILM_SLOT_FIX`	`xc1de/src/features/film_slot.cpp`	Pre-rendered films above 30 fps: the film draws the newest complete picture of the game's three-slot picture ring instead of the slot the game is overwriting, which made films flicker between the current and an older picture at 60 and 120 fps. Checks main's code first; another build of main is left alone. `false`: the game's own slot. Read at start.
 `xc1de`	`fps`	`0`	`NXRT_XC1DE_FPS`	`xc1de/src/xc1de_boot.cpp`	Frame rate the game's own limiter is rewritten to: 0 keeps the console's 30 Hz step, 60 doubles the presents and 120 quadruples them.
 `xc1de`	`fps_interval`	`2`	`NXRT_XC1DE_FPS_INTERVAL`	`xc1de/src/xc1de_boot.cpp`	Vsyncs per frame the rewrite keeps: 2 is the shipping arrangement at 60 fps.
 `xc1de`	`fps_follow`	`1`	`NXRT_XC1DE_FPS_FOLLOW`	`xc1de/src/xc1de_boot.cpp`	Follow the host refresh rate when the limiter is rewritten; 0 keeps the rate from the file.
