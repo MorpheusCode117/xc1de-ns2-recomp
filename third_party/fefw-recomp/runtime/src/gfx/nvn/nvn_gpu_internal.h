@@ -253,13 +253,15 @@ struct ViewRequest {
 };
 // Creates the VkImage if needed and returns it (null when the format cannot be created: logged once; callers then bind
 // the dummy). Does not upload.
-TexGpu* tex_gpu(Texture* t);
+TexGpu* tex_gpu_slow(Texture* t);
+inline TexGpu* tex_gpu(Texture* t) { return (t && t->gpu_ok) ? t->gpu : tex_gpu_slow(t); }
 // Was this texture rendered into by the GPU (a render target)? A sampler that wraps (REPEAT) around one reads the opposite edge
 // at the border, and the screen-space passes that do it flicker there (HANDOVER 90), so the back end clamps those.
 bool tex_gpu_rendered(Texture* t);
 // tex_gpu for a texture about to be a render target: an image made now gets the resolution scale when the texture qualifies ([gfx]
 // render_scale). tex_gpu_scaled makes the image at a given scale (a copy of a scaled target). Both return the existing image if there is one.
-TexGpu* tex_gpu_attachment(Texture* t);
+TexGpu* tex_gpu_attachment_slow(Texture* t);
+inline TexGpu* tex_gpu_attachment(Texture* t) { return (t && t->gpu_ok) ? t->gpu : tex_gpu_attachment_slow(t); }
 TexGpu* tex_gpu_scaled(Texture* t, float scale);
 float render_scale();                                   // [gfx] render_scale (1 until known)
 float render_scale_live();                              // active scene-side scale (1 until known)

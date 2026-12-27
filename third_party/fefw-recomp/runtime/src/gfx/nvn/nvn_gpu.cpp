@@ -501,13 +501,24 @@ Slot& acquire_slot() {
                     sum[s.gp_labels[i].first] += d;
                 }
                 if (++frames >= 60) {
-                    std::string line;
+                    std::vector<std::pair<double, std::string>> sorted;
+                    sorted.reserve(sum.size());
+                    double total_ms = 0.0;
                     for (const auto& kv : sum) {
+                        const double avg = kv.second / static_cast<double>(frames);
+                        total_ms += avg;
+                        sorted.emplace_back(avg, kv.first);
+                    }
+                    std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+                    std::string line;
+                    const size_t lim = std::min<size_t>(sorted.size(), 18);
+                    for (size_t i = 0; i < lim; ++i) {
                         char b[96];
-                        snprintf(b, sizeof b, "%s %.2f | ", kv.first.c_str(), kv.second / static_cast<double>(frames));
+                        snprintf(b, sizeof b, "%s %.2f | ", sorted[i].second.c_str(), sorted[i].first);
                         line += b;
                     }
-                    NXLOG_I("gpu", "gpu pass ms avg over %llu submissions: %s", static_cast<unsigned long long>(frames), line.c_str());
+                    NXLOG_I("gpu", "gpu pass ms avg over %llu submissions (sum %.2f ms, top %zu/%zu): %s",
+                            static_cast<unsigned long long>(frames), total_ms, lim, sorted.size(), line.c_str());
                     sum.clear();
                     frames = 0;
                 }
@@ -905,9 +916,7 @@ void transfer_post_barrier(VkCommandBuffer cb) {
     b.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
     b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
     b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-    b.dstAccessMask = VK_ACCESS_2_UNIFORM_READ_BIT | VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT |
-                      VK_ACCESS_2_INDEX_READ_BIT | VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT |
-                      VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
     VkDependencyInfo di = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     di.memoryBarrierCount = 1;
     di.pMemoryBarriers = &b;
@@ -1478,6 +1487,7 @@ void release_texture_gpu(Texture* t) {
             if (!x->destroyed.load() || !x->gpu) return;   // initialized again meanwhile, or never got an image
             TexGpu* img = x->gpu;
             x->gpu = nullptr;
+            x->gpu_ok = false;
             pool_texture_remade(x);
             destroy_texture_gpu(img);
         });

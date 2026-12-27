@@ -1789,7 +1789,7 @@ void mirror_capture_begin(Frame& f) {
             i = j;
         }
     }
-    if (barrier) memory_barrier(f.cb);
+    if (barrier) transfer_post_barrier(f.cb);
     g_cap_apply_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
 }
 
@@ -1797,7 +1797,17 @@ void mirror_capture_begin(Frame& f) {
 void mirror_capture_end(VkCommandBuffer cb) {
     if (g_cap_wb.empty()) return;
     std::sort(g_cap_wb.begin(), g_cap_wb.end(), [](const CapWrite& a, const CapWrite& b) { return a.m != b.m ? a.m < b.m : a.lo < b.lo; });
-    memory_barrier(cb);
+    {
+        VkMemoryBarrier2 b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+        b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        b.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+        b.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        b.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        VkDependencyInfo di = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        di.memoryBarrierCount = 1;
+        di.pMemoryBarriers = &b;
+        vkCmdPipelineBarrier2(cb, &di);
+    }
     static std::vector<VkBufferCopy> wb_batch;
     wb_batch.clear();
     VkBuffer cur_src = VK_NULL_HANDLE, cur_dst = VK_NULL_HANDLE;
