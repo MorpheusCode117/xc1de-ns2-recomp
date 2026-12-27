@@ -41,6 +41,7 @@
 #include "nxrt/runtime.h"
 #include "nxrt/services_api.h"
 #include "nxrt/svc.h"
+#include "features/dynres_lock.h"
 #include "nxrt/gfx.h"
 #include "nxrt/gfx_tuning.h"
 #include "nxrt/nvn.h"
@@ -1705,9 +1706,8 @@ static Xc1deRenderIntent resolve_xc1de_render_intent() {
 }
 
 // The dynamic-resolution lock: when native_res is off, any render quality but the console's implies it; otherwise [upscale] lock_render_size decides.
-// NOTE: the hooks that use this (main+0x844120, from another binary) are NOT armed in XC1 DE NS2 (see sites-main.txt), so on its own this
-// pins nothing here. The lock that works is the runtime's: ladder_lock_active() in nvn_gpu_texture.cpp scales the lower rungs' targets up
-// to the top rung. Keep the two defaults and rules the same.
+// Passed to xc1de_dynres_lock::install() (main+0x65c520, gated by [xc1de] dynres_lock) to lock XC1 DE NS2's internal dynamic-resolution
+// controller at rung 0, alongside the runtime's ladder_lock_active() in nvn_gpu_texture.cpp. Keep the two defaults and rules the same.
 static bool xc1de_lock_render_size() {
     static const bool on = [] {
         if (resolve_xc1de_render_intent().mode > 0) return false;
@@ -3768,6 +3768,7 @@ int main(int argc, char **argv) {
 
     // Model-spawn probe (XC1DE_MODEL_PROBE=1): "did the engine ever create this model?", logged with its arguments. Works
     // without a re-lift: both site addresses are already in build\sites-main.txt (HANDOVER 19.9, step P3).
+    xc1de_dynres_lock::install(main_base, xc1de_lock_render_size());   // locks XC1 DE NS2 dynamic resolution at rung 0 (main+0x65c520)
     if (!xc1de_main_sites_enabled()) {
         NXLOG_W("boot", "XC1DE main-relative hooks and probes are NOT armed (XC1 DE main differs; set XC1DE_ARM_XC1DE_MAIN_SITES to force)");
     } else {   // closed after the XC1DE_TRACE_LAUNCHER block below; body left unindented to keep the diff against XC1DE readable
