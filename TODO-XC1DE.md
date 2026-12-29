@@ -23,8 +23,8 @@ port. Nothing here has been validated beyond that.
 - Shrink the set of shaders that exist in no file, or make their collection part of normal play.
 - Record results per GPU vendor and driver.
 - Re-find the game-specific hooks in `main` (frame boundary, frame rate, native resolution): `xc1de/sites/sites-main.txt`
-  is empty on purpose, and the `main`-relative hooks in `xc1de_boot.cpp` stay disarmed (they target a different
-  binary; `XC1DE_ARM_XC1DE_MAIN_SITES` forces them and is only useful for A/B tests).
+  is empty on purpose. The XC2 port's `main`-relative hooks targeted a different binary and were deleted; git history
+  keeps them.
 - Finish renaming internal identifiers that still carry a `301` suffix (`opus301.cpp`, `audio301.cpp`,
   `XC1DE_301_*` switches) in one mechanical pass, so the launcher, scripts and `launch.env` stay consistent.
 - Host the pinned nxrecomp tarball referenced by `tools/setup/deps.lock.json` under this project's own releases
