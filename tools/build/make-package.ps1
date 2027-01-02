@@ -250,7 +250,8 @@ New-Item -ItemType Directory -Force (Join-Path $Out 'xc1de\sites') | Out-Null
 Copy-Item (Join-Path $root 'xc1de\sites\*.txt') (Join-Path $Out 'xc1de\sites') -Force
 New-Item -ItemType Directory -Force (Join-Path $Out 'xc1de\src') | Out-Null
 Copy-Item (Join-Path $root 'xc1de\src\xc1de_stub.cpp'), (Join-Path $root 'xc1de\src\xc1de_modules.h') (Join-Path $Out 'xc1de\src') -Force
-CopyTree (Join-Path $root 'third_party\nxrecomp\recomp\include') (Join-Path $Out 'third_party\nxrecomp\recomp\include')
+# The helper headers of fefw-recomp (packed SSE NEON forms, table FRSQRTE), at the path the setup compiles with: see build-boot.ps1.
+CopyTree (Join-Path $root 'third_party\fefw-recomp\recomp\include') (Join-Path $Out 'third_party\nxrecomp\recomp\include')
 Say ("sources       {0:N1} MB  (hook tables, recompiler headers, the exe stub)" -f ((Size (Join-Path $Out 'xc1de')) + (Size (Join-Path $Out 'third_party'))))
 
 # --- 4b. llvm-cxxfilt: the demangler the setup runs over the lift's dynsym -------------------------------------

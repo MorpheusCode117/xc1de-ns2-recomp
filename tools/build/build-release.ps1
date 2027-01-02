@@ -189,7 +189,21 @@ if (-not $SkipPython) {
 if ($SkipExe) { return }
 
 # ---- 2. compile the lift with Zig ------------------------------------------------------------------------
-$inc = Join-Path $repo 'third_party\nxrecomp\recomp\include'
+# The helper headers come from fefw-recomp (packed SSE NEON forms, table FRSQRTE), not the pinned lifter's: see build-boot.ps1.
+$inc = Join-Path $repo 'third_party\fefw-recomp\recomp\include'
+# Same hash as helper_headers_hash() in tools/setup/xc1de_setup.py: the names and bytes of <inc>\nxrecomp\*.h in name order.
+function Get-HelperHeadersHash([string]$Inc) {
+    $d = Join-Path $Inc 'nxrecomp'
+    $names = @(if (Test-Path $d) { Get-ChildItem -LiteralPath $d -Filter '*.h' -File | ForEach-Object { $_.Name } })
+    [Array]::Sort($names, [StringComparer]::Ordinal)
+    $ms = New-Object IO.MemoryStream
+    foreach ($n in $names) {
+        $b = [Text.Encoding]::UTF8.GetBytes($n); $ms.Write($b, 0, $b.Length); $ms.WriteByte(0)
+        $b = [IO.File]::ReadAllBytes((Join-Path $d $n)); $ms.Write($b, 0, $b.Length)
+    }
+    $h = [Security.Cryptography.SHA256]::Create().ComputeHash($ms.ToArray())
+    return (-join ($h | ForEach-Object { $_.ToString('x2') })).Substring(0, 16)
+}
 $objRoot = Join-Path $root 'build\release\obj-zig'
 
 # The processor variant. '+fma' needs FMA3 (Haswell / Piledriver or newer); an older CPU executing it dies with an
@@ -229,7 +243,8 @@ if ($env:XC1DE_ZIG_LEAN -eq '1') {
     $flags += '-g0', '-fomit-frame-pointer'
     Write-Host 'zig: lean lifted code'
 }
-$cacheInputs = @($zigVersion, (Resolve-Path -LiteralPath $LiftDir).Path) + $flags
+# The include dir and the helper headers are part of the key: a changed helper recompiles every lifted file.
+$cacheInputs = @($zigVersion, (Resolve-Path -LiteralPath $LiftDir).Path, $inc, (Get-HelperHeadersHash $inc)) + $flags
 $cacheKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($cacheInputs -join "`n")))
 $objRoot = Join-Path $objRoot $cacheKey.Substring(0, 16)
 $todo = @()

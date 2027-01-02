@@ -22,6 +22,7 @@
 #include "nvn_cmd.h"
 #include "nvn_gpu.h"
 #include "nvn_impl.h"
+#include "nxrt/nvn_backend.h"
 
 namespace nxrt::nvn::be { extern std::atomic<bool> g_tex_prep_on; }
 
@@ -67,9 +68,28 @@ void emit_f32(NVNcommandBuffer* c, Op op, float v) {
     with_rec(c, [&](CmdList& l) { l.emit(op, p); });
 }
 
+thread_local const StorageBindRemap* t_storage_remap = nullptr;   // set_storage_bind_remap (nvn_backend.h)
+
 // Buffer bindings: kind and stage, then `count` ranges (address, size) as blob.
 void emit_buffers(NVNcommandBuffer* c, uint32_t kind, uint32_t stage, int first, int count, const NVNbufferRange* ranges) {
     if (count <= 0 || !ranges) return;
+    NVNbufferRange moved[16];
+    if (kind == kBufStorage && t_storage_remap && count <= 16) {
+        const StorageBindRemap& r = *t_storage_remap;
+        bool any = false;
+        for (int i = 0; i < count; ++i) {
+            moved[i] = ranges[i];
+            for (int k = 0; k < r.count && k < 4; ++k) {
+                const StorageBindRemap::Range& m = r.ranges[k];
+                if (moved[i].address >= m.from && moved[i].address < m.from + m.size) {
+                    moved[i].address = moved[i].address - m.from + m.to;
+                    any = true;
+                    break;
+                }
+            }
+        }
+        if (any) ranges = moved;
+    }
     const P_BindBuffers p{kind, stage, static_cast<uint32_t>(first), static_cast<uint32_t>(count)};
     const uint32_t bytes = static_cast<uint32_t>(count) * static_cast<uint32_t>(sizeof(NVNbufferRange));
     with_rec(c, [&](CmdList& l) { l.emit(Op::BindBuffers, p, ranges, bytes); });
@@ -423,4 +443,8 @@ void register_api_cmd_state() {
     NVN_REG(nvnCommandBufferBindSeparateSamplers);
 }
 
+}  // namespace nxrt::nvn
+
+namespace nxrt::nvn {
+void set_storage_bind_remap(const StorageBindRemap* r) { t_storage_remap = r; }
 }  // namespace nxrt::nvn

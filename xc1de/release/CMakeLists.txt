@@ -63,6 +63,7 @@ message(STATUS "nxrt: libvorbis ${NXRT_VORBIS_LIB} (movie audio)")
 set_source_files_properties("${XC1DE_ROOT}/third_party/miniz/miniz.c" PROPERTIES LANGUAGE CXX)
 add_library(xc1de_rt SHARED
     "${XC1DE_ROOT}/xc1de/src/xc1de_boot.cpp"
+    "${XC1DE_ROOT}/xc1de/src/features/film_slot.cpp"
     "${XC1DE_ROOT}/xc1de/src/opus301.cpp"
     "${XC1DE_ROOT}/xc1de/src/audio301.cpp"
     "${XC1DE_ROOT}/xc1de/src/xc1de_noop_features.cpp"
@@ -77,6 +78,7 @@ add_library(xc1de_rt SHARED
     src/xc1de_rt.def)
 target_include_directories(xc1de_rt PRIVATE
     "${NXRT_RECOMP_INCLUDE}"
+    "${XC1DE_ROOT}/xc1de/src"   # features/*.h
     "${FEFW}/runtime/include"
     "${FEFW}/runtime/games"
     # play_types.h (the binding engine's vocabulary) lives beside the play sources, not in include/: xc1de_boot.cpp

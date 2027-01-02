@@ -37,7 +37,10 @@ $rt = Join-Path $repo 'third_party\fefw-recomp'
 # Not $gfx: PowerShell variable names are case-insensitive, so a variable called $gfx would overwrite the -Gfx parameter.
 $gfxDir = Join-Path $rt 'build\runtime-gfx'
 $game = Join-Path $rt 'build\xc1de-game-probe\games\xc1dens2'
-$nxinc = Join-Path $repo 'third_party\nxrecomp\recomp\include'
+# The helper headers the lifted code is compiled with come from fefw-recomp, the runtime's own recompiler: its single-precision
+# NEON forms run as packed SSE and FRSQRTE reads a table. The pinned third_party\nxrecomp's do one lane at a time with a NaN test
+# each (the XC1 DE pose blend main+0x19e20: 5.3 us a bone there, 0.74 us here, the same bytes out).
+$nxinc = Join-Path $repo 'third_party\fefw-recomp\recomp\include'
 # Everything below switches directories for the link, so these have to be absolute from here on.
 $bd = if ($OutDir) { $OutDir } else { Join-Path $root 'build\boot' }
 if (-not [System.IO.Path]::IsPathRooted($bd)) { $bd = Join-Path (Get-Location).Path $bd }

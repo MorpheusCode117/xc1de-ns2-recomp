@@ -215,8 +215,16 @@ bool write_report(const std::string& path, const std::string& text) {
     return written && closed;
 }
 
-std::mutex g_report_mu;
-std::vector<std::string (*)()> g_reports;
+// diag_add_report() runs from other files' static initialisers (nvn_prewarm.cpp, nvn_replay.cpp), which C++ may run before this
+// file's globals are built: the registry is made on first use instead, and never destroyed (dumps can be written while exiting).
+struct ReportRegistry {
+    std::mutex mu;
+    std::vector<std::string (*)()> fns;
+};
+ReportRegistry& reports() {
+    static ReportRegistry* r = new ReportRegistry;
+    return *r;
+}
 
 std::string extra_reports() {
     return diag_extra_reports();
@@ -231,9 +239,9 @@ std::string diag_extra_reports() {
     struct Guard { bool& f; ~Guard() { f = false; } } guard{in_extra};
     std::vector<std::string (*)()> fns;
     {
-        std::unique_lock<std::mutex> lk(g_report_mu, std::try_to_lock);
+        std::unique_lock<std::mutex> lk(reports().mu, std::try_to_lock);
         if (!lk.owns_lock()) return {};
-        fns = g_reports;
+        fns = reports().fns;
     }
     std::string out;
     for (auto fn : fns) out += fn();
@@ -472,8 +480,8 @@ void diag_set_exiting() { g_exiting.store(true, std::memory_order_relaxed); }
 std::string diag_thread_dump() { return dump_text(); }
 
 void diag_add_report(std::string (*fn)()) {
-    std::lock_guard<std::mutex> lk(g_report_mu);
-    g_reports.push_back(fn);
+    std::lock_guard<std::mutex> lk(reports().mu);
+    reports().fns.push_back(fn);
 }
 
 }  // namespace nxrt
