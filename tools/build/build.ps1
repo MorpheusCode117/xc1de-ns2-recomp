@@ -173,12 +173,35 @@ if ($LiftOnly) {
 }
 
 # ---- 2. compile ----------------------------------------------------------------------------------------
-$inc = Join-Path $nx 'include'
+# The helper headers come from fefw-recomp (packed SSE NEON forms, table FRSQRTE), not the pinned lifter's: see build-boot.ps1.
+$inc = Join-Path $root '..\third_party\fefw-recomp\recomp\include'
+if (-not (Test-Path $inc)) { $inc = Join-Path $nx 'include' }
+# Same hash as helper_headers_hash() in tools/setup/xc1de_setup.py: the names and bytes of <inc>\nxrecomp\*.h in name order.
+function Get-HelperHeadersHash([string]$Inc) {
+    $d = Join-Path $Inc 'nxrecomp'
+    $names = @(if (Test-Path $d) { Get-ChildItem -LiteralPath $d -Filter '*.h' -File | ForEach-Object { $_.Name } })
+    [Array]::Sort($names, [StringComparer]::Ordinal)
+    $ms = New-Object IO.MemoryStream
+    foreach ($n in $names) {
+        $b = [Text.Encoding]::UTF8.GetBytes($n); $ms.Write($b, 0, $b.Length); $ms.WriteByte(0)
+        $b = [IO.File]::ReadAllBytes((Join-Path $d $n)); $ms.Write($b, 0, $b.Length)
+    }
+    $h = [Security.Cryptography.SHA256]::Create().ComputeHash($ms.ToArray())
+    return (-join ($h | ForEach-Object { $_.ToString('x2') })).Substring(0, 16)
+}
+$helperHash = $inc + "`n" + (Get-HelperHeadersHash $inc)
 $ccJobs = @()
 foreach ($m in $mods) {
     $dir = Join-Path $liftDir $m
     $obj = Join-Path $objDir $m
     New-Item -ItemType Directory -Force -Path $obj | Out-Null
+    # The objects were compiled against these headers: a different include dir or changed helpers drops them (the
+    # timestamp check below only sees the lifted sources).
+    $stamp = Join-Path $obj 'helpers.stamp'
+    if (-not ((Test-Path $stamp) -and ((Get-Content -LiteralPath $stamp -Raw) -eq $helperHash))) {
+        Get-ChildItem $obj -Filter '*.obj' | Remove-Item -Force
+        Set-Content -LiteralPath $stamp -Value $helperHash -NoNewline
+    }
     $sources = Get-ChildItem $dir -Filter '*.cpp'
     foreach ($s in $sources) {
         $o = Join-Path $obj ($s.BaseName + '.obj')

@@ -47,6 +47,12 @@ dot-source whatever `XC1DE_ENV` points at). The script has fixed install locatio
 
 Details and the shader steps are in [BUILD.md](BUILD.md).
 
+The lifted code includes the `<nxrecomp/...>` helper headers of `third_party/fefw-recomp/recomp/include` (the runtime's own
+recompiler), not those of the pinned lifter checkout `third_party/nxrecomp`: their single-precision NEON forms run as packed SSE
+and FRSQRTE reads a table, where the pinned ones do one lane at a time with a NaN test each (the pose blend at main+0x19e20: 7x
+faster, the same bytes out; Colony 9 at a 120 fps cap went from 84-88 to 116 fps). The release package ships them at the
+`third_party/nxrecomp/recomp/include` path, and Set up hashes them into the link stamp, so an install with new headers recompiles.
+
 ## 4. Data layout (read-only, never committed)
 
 | path | what |
