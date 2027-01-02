@@ -56,6 +56,7 @@
 #include <thread>
 #include <vector>
 
+#include "features/film_slot.h"
 #include "xc1dens2/xc1dens2_game.h"
 #include "xc1de_modules.h"
 #include "xc1de_nav_overlay.h"
@@ -3765,6 +3766,8 @@ int main(int argc, char **argv) {
     g_main_base = main_base;
     g_sdk_base = module_base("sdk");
     g_rtld_base = module_base("rtld");
+
+    xc1de_film_slot::install(main_base);   // the film draws the newest complete picture of its slot ring
 
     // Model-spawn probe (XC1DE_MODEL_PROBE=1): "did the engine ever create this model?", logged with its arguments. Works
     // without a re-lift: both site addresses are already in build\sites-main.txt (HANDOVER 19.9, step P3).
