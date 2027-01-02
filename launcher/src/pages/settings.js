@@ -1,4 +1,4 @@
-import { api, esc, icon, refreshIcons, toast, errText } from '../util.js';
+import { api, esc, icon, refreshIcons, toast, errText, voicePackLabel } from '../util.js';
 import { t, getLang, listLangs, setLang } from '../i18n.js';
 import { fileDetail } from '../rusttext.js';
 
@@ -12,6 +12,9 @@ import { fileDetail } from '../rusttext.js';
  */
 // The WebKitGTK launcher on Linux (the Windows one is WebView2)
 const IS_LINUX = /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent);
+
+// The subtitle packs present in <run folder>/voice_subtitles, filled in by render()
+let voicePacks = [];
 
 const SECTIONS = [
   {
@@ -116,6 +119,24 @@ const SECTIONS = [
     ],
   },
   {
+    title: 'settings.sec.enhancements', icon: 'sparkles', file: 'game',
+    fields: [
+      { id: 'voice_subtitles', type: 'toggle', label: 'settings.voiceSubtitles.label', sec: 'xc1de', key: 'voice_subtitles', def: 'true',
+        on: 'true', off: 'false', hint: 'settings.voiceSubtitles.hint' },
+      { id: 'voice_lang', type: 'select', label: 'settings.voiceLang.label', sec: 'xc1de', key: 'voice_lang', def: 'auto',
+        options: () => [['auto', 'settings.voiceLang.auto'], ...voicePacks.map((p) => [p.stem.toLowerCase(), voicePackLabel(p)])],
+        hint: 'settings.voiceLang.hint' },
+      { id: 'voice_density', type: 'select', label: 'settings.voiceDensity.label', sec: 'xc1de', key: 'voice_density', def: 'full',
+        options: [['full', 'settings.voiceDensity.full'], ['balanced', 'settings.voiceDensity.balanced'], ['minimal', 'settings.voiceDensity.minimal']],
+        hint: 'settings.voiceDensity.hint' },
+      { id: 'voice_layout', type: 'select', label: 'settings.voiceLayout.label', sec: 'xc1de', key: 'voice_layout', def: 'sides',
+        options: [['sides', 'settings.voiceLayout.sides'], ['left', 'settings.voiceLayout.left']],
+        hint: 'settings.voiceLayout.hint' },
+      { id: 'voice_scale', type: 'select', label: 'settings.voiceSize.label', sec: 'xc1de', key: 'voice_scale', def: '100',
+        options: ['90', '100', '110', '120', '130'].map((v) => [v, `${v}%`]) },
+    ],
+  },
+  {
     title: 'settings.sec.launcher', icon: 'wrench', file: 'config',
     fields: [
       { id: 'repo_dir', type: 'path', label: 'settings.repoDir.label', sec: '', key: 'repo_dir', def: '', placeholder: 'settings.repoDir.placeholder', hint: 'settings.repoDir.hint' },
@@ -135,6 +156,7 @@ const optName = (label) => (String(label).includes('.') ? t(label) : label);
 
 export async function render(el, ctx) {
   const [cfg, status] = await Promise.all([api('get_config'), api('game_status')]);
+  voicePacks = (await api('voice_subtitles_status').catch(() => null))?.packs ?? [];
   const data = await api('read_settings').catch(() => ({ game_dir: '', game: {}, controls: {}, controls_exists: false }));
   const files = { game: data.game, controls: data.controls, config: { repo_dir: cfg.repo_dir, game_dir: cfg.game_dir, jobs: String(cfg.jobs || 0), minimize_on_play: cfg.minimize_on_play ? '1' : '0', runner: cfg.runner || '' } };
   const exists = { game: true, controls: data.controls_exists, config: true };

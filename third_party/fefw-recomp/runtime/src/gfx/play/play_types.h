@@ -325,7 +325,13 @@ struct GameDefaultChange {
     const char* to;
 };
 struct GameVocabulary;
-// A live boolean nxrt.ini toggle contributed by the title layer to the F1 Gameplay / Extras tab.
+// One value of a GameToggle that has more than on and off.
+struct GameChoice {
+    const char* value = nullptr;          // what nxrt.ini holds
+    const char* label_zh = nullptr;
+    const char* label_en = nullptr;
+};
+// A live nxrt.ini option contributed by the title layer to the F1 Gameplay / Extras tab: on / off, or a list of choices.
 struct GameToggle {
     const char* id = nullptr;             // unique ImGui widget id ("party_sw")
     const char* section = nullptr;        // nxrt.ini section ("xc1de")
@@ -340,6 +346,9 @@ struct GameToggle {
     const char* off_notice_zh = nullptr;  // optional toast when turned off
     const char* off_notice_en = nullptr;  // optional toast when turned off
     bool experimental = true;             // true = gameplay-altering / experimental; false = read-only UX enhancement
+    const GameChoice* choices = nullptr;  // null: on / off; otherwise the key holds the value of one of these (at most 8)
+    int choice_count = 0;
+    const char* default_choice = nullptr; // its value when the key is absent
 };
 
 struct GameDefaults {

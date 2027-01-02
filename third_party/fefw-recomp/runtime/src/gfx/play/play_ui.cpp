@@ -1706,11 +1706,29 @@ void tab_gameplay(const LiveStatus& live, Page& p, float bottom_h) {
         for (unsigned i = 0; i < gd->toggle_count; ++i) {
             const GameToggle& t = gd->toggles[i];
             if (!t.id || !t.section || !t.key || t.experimental != experimental) continue;
-            bool val = config_get_bool(t.section, t.key, t.default_val);
             const char* lzh = t.label_zh ? t.label_zh : t.key;
             const char* len = t.label_en ? t.label_en : lzh;
             const char* dzh = t.desc_zh ? t.desc_zh : "";
             const char* den = t.desc_en ? t.desc_en : dzh;
+            if (t.choices) {
+                const char *zh[8], *en[8];
+                const int count = std::min(t.choice_count, 8);
+                const std::string cur = config_get_str(t.section, t.key, t.default_choice ? t.default_choice : "");
+                int idx = 0;
+                for (int k = 0; k < count; ++k) {
+                    zh[k] = t.choices[k].label_zh;
+                    en[k] = t.choices[k].label_en;
+                    if (cur == t.choices[k].value) idx = k;
+                }
+                if (card_choice(t.id, lzh, len, dzh, den, &idx, zh, en, count, false, true)) {
+                    std::string err;
+                    if (!config_write(t.section, t.key, t.choices[idx].value, &err)) {
+                        set_notice(p, std::string(tr("无法写入 ", "Could not save ")) + t.key + ": " + err, true);
+                    }
+                }
+                continue;
+            }
+            bool val = config_get_bool(t.section, t.key, t.default_val);
             if (card_toggle(t.id, lzh, len, dzh, den, &val, false, true)) {
                 std::string err;
                 if (!config_write(t.section, t.key, val ? "true" : "false", &err)) {

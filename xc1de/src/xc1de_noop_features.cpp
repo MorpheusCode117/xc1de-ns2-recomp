@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// No-op implementations of the Xenoblade Chronicles: Definitive Edition only features (nav overlay, party leader switching, button
-// prompts, voice subtitles). They keep the exact API of the original modules so xc1de_boot.cpp still compiles
+// No-op implementations of the Xenoblade Chronicles: Definitive Edition only features (nav overlay, party leader switching).
+// They keep the exact API of the original modules so xc1de_boot.cpp still compiles
 // unchanged. Every function does nothing; the originals are archived in xc1de/reference-xc1de-only/ (not built).
-// Replace each stub with a real XC1 DE implementation only once the game boots. The button prompts are real now: xc1de_prompts.cpp.
+// Replace each stub with a real XC1 DE implementation only once the game boots. Real now: the button prompts
+// (xc1de_prompts.cpp) and the voice subtitles (voice/).
 #include <cstdint>
 
 #include "xc1de_nav_overlay.h"
 #include "xc1de_party_overlay.h"
 #include "xc1de_party_switch.h"
-#include "voice/xc1de_voice_overlay.h"
 
 namespace xc1de::nav {
 void init(uint64_t) {}
@@ -31,16 +31,3 @@ bool is_chord_ready() { return false; }
 void set_pad_modifiers(bool, bool) {}
 SwitchHudPreview switch_hud_preview() { return {}; }
 }  // namespace xc1de::party
-
-namespace xc1de::voice {
-void init(uint64_t) {}
-void shutdown() {}
-void toggle() {}
-void toggle_log() {}
-void cycle_density() {}
-bool enabled() { return false; }
-bool debug_enabled() { return false; }
-void trigger_mock(int) {}
-void toggle_mock_combat_mode() {}
-void draw(const nxrt::gfx::HudCanvas&) {}
-}  // namespace xc1de::voice

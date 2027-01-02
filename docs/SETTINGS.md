@@ -18,6 +18,7 @@ leaves other lines alone. An `NXRT_*` environment variable wins over the file. E
 | key | action |
 |---|---|
 | `F1` | settings overlay |
+| `F5` | party voice subtitles on/off ([VOICE-SUBTITLES.md](VOICE-SUBTITLES.md)) |
 | `F10` | FPS counter on/off |
 
 Default controls (`controls.ini`, `[bindings.all]`):
